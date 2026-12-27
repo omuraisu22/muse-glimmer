@@ -155,6 +155,30 @@ static int mf_cols(const char *path, float margin) {
     return n;
 }
 
+// 選ばなかった分の見積もりを、作り直したもの (<補助ファイル名>.fix) に差しかえる
+// 形: "MUSEFIX1", 層数, E, F, R → 層ごとに 層番号, R, float 出力倍率 E, 定数 E, Mの倍率 R, int8 M (R x E)
+static int mf_fix(const char *path) {
+    char name[1024];
+    snprintf(name, sizeof name, "%s.fix", path);
+    FILE *f = fopen(name, "rb");
+    uint32_t h[6];
+    if (!f) return 0;
+    int n = 0;
+    if (fread(h, 4, 6, f) == 6 && !memcmp(h, "MUSEFIX1", 8) && (int) h[3] == S.E && (int) h[4] == S.F) for (uint32_t i = 0; i < h[2]; i++) {
+        uint32_t m[2];
+        if (fread(m, 4, 2, f) != 2 || m[0] >= MF_LAYERS || !S.l[m[0]].rows || (int) m[1] != S.l[m[0]].rank) break;
+        mf_layer *l = &S.l[m[0]];
+        const size_t E = S.E, R = m[1], nf = 2 * E + R;
+        float *q = (float *) mf_alloc(nf * 4 + R * E);
+        if (!q || fread(q, 1, nf * 4 + R * E, f) != nf * 4 + R * E) break;
+        l->out = q; l->con = q + E; l->ms = q + 2 * E; l->M = (const int8_t *) (q + nf);
+        n++;
+    }
+    fclose(f);
+    fprintf(stderr, "muse_ffn: %d層で、作り直した見積もりを使います\n", n);
+    return n;
+}
+
 static int mf_init(void) {
     const char *path = getenv("MUSE_FFN"), *keep = getenv("MUSE_FFN_KEEP");
     size_t size = 0;
@@ -198,11 +222,12 @@ static int mf_init(void) {
         }
     }
     for (size_t i = 0; i < size; i += 4096) sink ^= b[i];  // 先にメモリへ読み込む
-    // 設定の書き方: "4" = 4%。"4m1" = 1トークンのときだけ、"4p4" = 4スレッドで次の層を先読み、"4g1.0" = 候補の余裕、"4c" = 1bit版の列をしぼる
+    // 設定の書き方: "4" = 4%。"4m1" = 1トークンのときだけ、"4p4" = 4スレッドで次の層を先読み、"4g1.0" = 候補の余裕、"4c" = 1bit版の列をしぼる、"4r" = 作り直した見積もり
     S.max_nt = MF_NT;
     if (keep && strchr(keep, 'm')) S.max_nt = MAX(1, MIN(MF_NT, atoi(strchr(keep, 'm') + 1)));
     if (keep && strchr(keep, 'p')) S.pre = atoi(strchr(keep, 'p') + 1);
     if (keep && strchr(keep, 'c')) mf_cols(path, margin);
+    if (keep && strchr(keep, 'r')) mf_fix(path);
     S.y = (float *) ggml_aligned_malloc((size_t) MF_THREADS * MF_NT * (E + 32) * sizeof(float));
     S.xq = (int8_t *) ggml_aligned_malloc(MF_NT * E);
     S.lut = (int8_t *) ggml_aligned_malloc(MF_NT * E * 4);
