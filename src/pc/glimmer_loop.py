@@ -118,6 +118,12 @@ def speed(j):
     return {"ok": bool(res), "answers": answers, "result": res, "logs": logs, "gpu": smi}
 
 
+def awake(on):
+    if os.name == "nt":
+        import ctypes
+        ctypes.windll.kernel32.SetThreadExecutionState(0x80000001 if on else 0x80000000)
+
+
 def main():
     LOOP.mkdir(exist_ok=True)
     print("Glimmer の測定係です。指示を待っています。止めるときは、この画面を閉じてください。\n", flush=True)
@@ -127,6 +133,7 @@ def main():
             (LOOP / "alive.txt").write_text(time.strftime("%m/%d %H:%M:%S") + " v3", encoding="utf-8")
         except OSError:
             pass  # 読まれている最中
+        awake(False)
         for p in sorted(LOOP.glob("job-*.json")):
             r = p.with_name(p.name.replace("job-", "result-", 1))
             if r.exists():
@@ -138,6 +145,7 @@ def main():
             print(f"  {time.strftime('%H:%M')} {j.get('name', p.stem)}", flush=True)
             t = time.time()
             try:
+                awake(True)  # 測定中だけ、PCをスリープさせない
                 d = {"make": make, "speed": speed}[j["kind"]](j)
             except Exception as e:
                 d = {"ok": False, "error": f"{type(e).__name__}: {e}", "trace": traceback.format_exc()[-1500:]}
