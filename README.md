@@ -14,6 +14,7 @@ APIは使わない。モデルや補助ファイルなどの大きなものは�
 
 - 結果のくわしい表と、うまくいかなかったこと: [docs/results.md](docs/results.md)
 - しくみ: [docs/how-it-works.md](docs/how-it-works.md)
+- まだ速くできるかの試算: [docs/speed-ideas.md](docs/speed-ideas.md)
 - 次にやること: [docs/next.md](docs/next.md)
 
 ## 中身
