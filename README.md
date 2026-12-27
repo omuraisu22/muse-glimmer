@@ -1,0 +1,27 @@
+# muse-glimmer
+
+Muse Glimmer 1.5 30B を、家のノートPC（HP Victus 15：i7-13700H、RTX 4050 Laptop 6GB、メモリ 16GB DDR4-3200）で会話 20 tok/s にする実験。
+APIは使わない。モデルや補助ファイルなどの大きなものはここに置かず、PCの `C:\MuseWorkspace` と `D:\MuseWorkspace` に置く。
+
+## いまの状態（2026-12-28）
+
+| | 会話 | コード修正 | 日本語の一致率 ※ |
+|---|---|---|---|
+| `Glimmer-fast.bat`（最速版、V110） | 10.6 tok/s | 21.9 tok/s | 77.7% |
+| `Glimmer-20.bat`（20 tok/s版、V110＋自作DLL） | 19.8〜20.2 tok/s | 46〜48 tok/s | 75.6% |
+
+※ 元のモデル（Q8_0）と「次の単語」が同じになる割合。文章13本（英語・コードは13本で 78.5% → 77.1%）。
+
+- 結果のくわしい表と、うまくいかなかったこと: [docs/results.md](docs/results.md)
+- しくみ: [docs/how-it-works.md](docs/how-it-works.md)
+- 次にやること: [docs/next.md](docs/next.md)
+
+## 中身
+
+| 場所 | 内容 |
+|---|---|
+| `src/dll/` | llama.cpp b13565 に足した自作の計算（`muse_ffn.c` が本体）。`mk.sh` で Windows 用の `ggml-cpu-alderlake.dll` を作る |
+| `src/make/` | 補助ファイル（`muse-ffn.bin`、`.cols`）を作るプログラムと校正 |
+| `src/pc/` | PCで使う起動用 bat と測定用プログラム |
+| `research/` | 作業場での実験に使ったスクリプト（作業場のパスが入ったまま。記録用） |
+| `results/` | 測定の生データ。`speed.json`＝速さ、`questions.json`＝質問への答え全部、`*.log`＝賢さの計算 |

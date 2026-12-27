@@ -1,0 +1,6 @@
+*.gguf
+*.bin
+*.dll
+*.pt
+*.npz
+__pycache__/

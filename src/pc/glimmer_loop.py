@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+"""Glimmer の測定係。loop フォルダに置かれた「測定の指示 (job-*.json)」を順番に実行し、結果 (result-*.json) を書く。
+できるのは Glimmer の測定と、測定に使う補助ファイルの作成だけ。普段使う設定やモデルは変えない。
+止めるときは、この画面を閉じる。6時間なにも指示がなければ自分で終わる。
+"""
+import json, os, re, shutil, subprocess, time, traceback
+import glimmer_fast as gf
+import glimmer_kernel as gk
+
+ROOT, G = gf.ROOT, gf.G
+LOOP, SEL = ROOT / "loop", G / "llama-sel"
+Q8 = r"D:\MuseWorkspace\glimmer-src\Muse-Glimmer-1.5-30B-Q8_0.gguf"
+NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,60}")
+ENV = {"MUSE_FFN", "MUSE_FFN_KEEP", "MUSE_FFN_LOG", "MUSE_OUT", "MUSE_OUT_RANGE", "MUSE_OUT_LOG"}
+PLAN = {"t", "kvgpu", "ctx", "gpu", "ub", "ngram"}
+# 測定で変えてよい llama-server の設定 (値は数字か決まった名前、ファイルは loop の中だけ)
+FLAGS = {"--spec-type", "--poll", "--prio", "-t", "-tb", "-ub", "-b", "-C", "--cpu-strict", "-ncffn", "--spec-draft-n-max", "--spec-draft-n-min",
+         "--spec-ngram-mod-n-match", "--spec-ngram-mod-n-min", "--spec-ngram-mod-n-max", "-ngld", "-ctk", "-ctv", "-c"}
+FILES = {"-lcd": "dynamic", "-lcs": "static", "--model-draft": "draft"}
+VALUE = re.compile(r"[A-Za-z0-9_.,-]{1,60}")
+_command = gf.command
+EXTRA = {}
+
+
+def command(c, port, **kw):  # 指定された設定だけを上書きする
+    a = _command(c, port, **kw)
+    for k, v in EXTRA.items():
+        if k in a:
+            a[a.index(k) + 1] = v
+        else:
+            a += [k, v]
+    return a
+
+
+gf.command = command
+
+
+def safe(n):  # loop フォルダの中のファイル名だけを許す
+    if not NAME.fullmatch(n) or ".." in n:
+        raise ValueError(f"使えない名前: {n}")
+    return LOOP / n
+
+
+def setup(dll):
+    SEL.mkdir(exist_ok=True)
+    for f in gk.OFFICIAL.iterdir():
+        t = SEL / f.name
+        if f.is_file() and not f.name.startswith("ggml-cpu-") and not t.exists():
+            try:
+                os.link(f, t)  # 容量は増えない
+            except OSError:
+                shutil.copy2(f, t)
+    shutil.copy2(safe(dll), SEL / "ggml-cpu-alderlake.dll")
+
+
+def make(j):
+    setup(j["dll"])
+    out = safe(j["out"])
+    if out.exists() and not j.get("force"):
+        return {"ok": True, "size": out.stat().st_size, "note": "作成ずみ"}
+    exe = SEL / "muse-make.exe"
+    shutil.copy2(safe("muse-make.exe"), exe)
+    t = time.time()
+    r = subprocess.run([str(exe), Q8, str(safe(j["calib"])), str(out)], capture_output=True, text=True, encoding="utf-8", errors="replace")
+    return {"ok": r.returncode == 0, "sec": time.time() - t, "out": (r.stdout + r.stderr)[-800:], "size": out.stat().st_size if out.exists() else 0}
+
+
+def speed(j):
+    env = {k: str(v) for k, v in j.get("env", {}).items()}
+    if set(env) - ENV or set(j.get("plan", {})) - PLAN:
+        raise ValueError("使えない設定があります")
+    for k in ("MUSE_FFN", "MUSE_FFN_LOG", "MUSE_OUT", "MUSE_OUT_LOG"):
+        if env.get(k):
+            env[k] = str(safe(env[k]))
+    if j.get("dll"):
+        setup(j["dll"])
+        folder = SEL
+    else:
+        folder = gk.FAST  # 今の最速版
+    for k in ENV:
+        os.environ.pop(k, None)
+    os.environ.update(env)
+    os.environ["GGML_CPU_TILED_MM"] = "0"
+    gf.SERVER, gf.MODEL = folder / gf.SERVER.name, gk.MODELS[j.get("model", "V110")]
+    EXTRA.clear()
+    for k, v in j.get("args", {}).items():
+        if k in FILES:
+            EXTRA[k] = str(safe(v))
+        elif k in FLAGS and VALUE.fullmatch(str(v)):
+            EXTRA[k] = str(v)
+        else:
+            raise ValueError(f"使えない設定: {k} {v}")
+    c = {**gk.B, **gk.NG, **j.get("plan", {})}
+    if not c.get("ngram"):
+        c.pop("ngram", None)
+    for k in ("MUSE_FFN_LOG", "MUSE_OUT_LOG"):
+        if k in env and os.path.exists(env[k]):
+            os.remove(env[k])
+    answers = []
+    post = gf.post
+    if j.get("ask"):  # 決まった2問のかわりに、渡された質問に答えさせて文章を残す
+        def ask(base, prompt, n):
+            if prompt == gf.NEW:
+                for q in j["ask"]:
+                    answers.append(post(base, str(q), int(j.get("n", 500))))
+                    print(f"    質問 {len(answers)}/{len(j['ask'])}", flush=True)
+                return answers[-1]
+            return post(base, "こんにちは", 8)
+        gf.post = ask
+    try:
+        res = gf.trial(c, LOOP / "server.log")
+    finally:
+        gf.post = post
+    logs = {k: open(env[k], encoding="utf-8").read() for k in ("MUSE_FFN_LOG", "MUSE_OUT_LOG") if k in env and os.path.exists(env[k])}
+    smi = subprocess.run(["nvidia-smi", "--query-gpu=clocks.sm,clocks.mem,temperature.gpu", "--format=csv,noheader"], capture_output=True, text=True).stdout.strip()
+    if res:
+        print(f"    会話 {res['new']['predicted_per_second']:.2f} / 修正 {res['edit']['predicted_per_second']:.2f} tok/s", flush=True)
+    return {"ok": bool(res), "answers": answers, "result": res, "logs": logs, "gpu": smi}
+
+
+def main():
+    LOOP.mkdir(exist_ok=True)
+    print("Glimmer の測定係です。指示を待っています。止めるときは、この画面を閉じてください。\n", flush=True)
+    last = time.time()
+    while time.time() - last < 6 * 3600:
+        try:
+            (LOOP / "alive.txt").write_text(time.strftime("%m/%d %H:%M:%S") + " v3", encoding="utf-8")
+        except OSError:
+            pass  # 読まれている最中
+        for p in sorted(LOOP.glob("job-*.json")):
+            r = p.with_name(p.name.replace("job-", "result-", 1))
+            if r.exists():
+                continue
+            try:
+                j = json.loads(p.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue  # 書いている途中
+            print(f"  {time.strftime('%H:%M')} {j.get('name', p.stem)}", flush=True)
+            t = time.time()
+            try:
+                d = {"make": make, "speed": speed}[j["kind"]](j)
+            except Exception as e:
+                d = {"ok": False, "error": f"{type(e).__name__}: {e}", "trace": traceback.format_exc()[-1500:]}
+                print(f"    失敗: {d['error']}", flush=True)
+            tmp = r.with_suffix(".tmp")
+            for _ in range(10):
+                try:
+                    tmp.write_text(json.dumps({"name": j.get("name"), "sec": time.time() - t, **d}, ensure_ascii=False), encoding="utf-8")
+                    tmp.replace(r)
+                    break
+                except OSError:
+                    time.sleep(1)
+            last = time.time()
+        time.sleep(3)
+
+
+if __name__ == "__main__":
+    main()

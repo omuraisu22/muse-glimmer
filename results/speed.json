@@ -1,0 +1,830 @@
+[
+ {
+  "id": "002",
+  "name": "今の最速版",
+  "chat": 10.6,
+  "edit": 21.94,
+  "dll": null,
+  "env": null,
+  "args": null,
+  "plan": null,
+  "logs": {},
+  "questions": 0
+ },
+ {
+  "id": "003",
+  "name": "選んで計算 10%",
+  "chat": 14.46,
+  "edit": 25.51,
+  "dll": "select-1.dll",
+  "env": {
+   "MUSE_FFN": "ffn-sel.bin",
+   "MUSE_FFN_KEEP": "10",
+   "MUSE_FFN_LOG": "ffn.log"
+  },
+  "args": null,
+  "plan": null,
+  "logs": {
+   "MUSE_FFN_LOG": "calls=4400 used=0.1041 ms_per_layer=1.854\n"
+  },
+  "questions": 0
+ },
+ {
+  "id": "004",
+  "name": "選んで計算 6%",
+  "chat": 15.13,
+  "edit": 26.96,
+  "dll": "select-1.dll",
+  "env": {
+   "MUSE_FFN": "ffn-sel.bin",
+   "MUSE_FFN_KEEP": "6",
+   "MUSE_FFN_LOG": "ffn.log"
+  },
+  "args": null,
+  "plan": null,
+  "logs": {
+   "MUSE_FFN_LOG": "calls=4400 used=0.0619 ms_per_layer=1.661\n"
+  },
+  "questions": 0
+ },
+ {
+  "id": "005",
+  "name": "選んで計算 16%",
+  "chat": 14.01,
+  "edit": 25.2,
+  "dll": "select-1.dll",
+  "env": {
+   "MUSE_FFN": "ffn-sel.bin",
+   "MUSE_FFN_KEEP": "16",
+   "MUSE_FFN_LOG": "ffn.log"
+  },
+  "args": null,
+  "plan": null,
+  "logs": {
+   "MUSE_FFN_LOG": "calls=4400 used=0.1670 ms_per_layer=2.090\n"
+  },
+  "questions": 0
+ },
+ {
+  "id": "011",
+  "name": "1bit単語表だけ",
+  "chat": 10.54,
+  "edit": 22.17,
+  "dll": null,
+  "env": null,
+  "args": null,
+  "plan": null,
+  "logs": {},
+  "questions": 0
+ },
+ {
+  "id": "012",
+  "name": "10% + 1bit単語表",
+  "chat": 10.62,
+  "edit": 27.56,
+  "dll": "select-2.dll",
+  "env": {
+   "MUSE_FFN": "ffn-sel.bin",
+   "MUSE_FFN_KEEP": "10",
+   "MUSE_FFN_LOG": "ffn.log",
+   "MUSE_OUT": "out-1bit.bin",
+   "MUSE_OUT_LOG": "out.log"
+  },
+  "args": null,
+  "plan": null,
+  "logs": {
+   "MUSE_FFN_LOG": "calls=4400 used=0.1040 ms_per_layer=2.575\n",
+   "MUSE_OUT_LOG": "calls=450 tokens=962 exact_per_token=90.7 ms_per_call=9.288\n"
+  },
+  "questions": 0
+ },
+ {
+  "id": "013",
+  "name": "6% + 1bit単語表",
+  "chat": 15.7,
+  "edit": 21.88,
+  "dll": "select-2.dll",
+  "env": {
+   "MUSE_FFN": "ffn-sel.bin",
+   "MUSE_FFN_KEEP": "6",
+   "MUSE_FFN_LOG": "ffn.log",
+   "MUSE_OUT": "out-1bit.bin",
+   "MUSE_OUT_LOG": "out.log"
+  },
+  "args": null,
+  "plan": null,
+  "logs": {
+   "MUSE_FFN_LOG": "calls=4400 used=0.0625 ms_per_layer=1.702\n",
+   "MUSE_OUT_LOG": "calls=450 tokens=994 exact_per_token=124.0 ms_per_call=10.623\n"
+  },
+  "questions": 0
+ },
+ {
+  "id": "014",
+  "name": "10% + 1bit単語表 (8スレッド)",
+  "chat": 14.42,
+  "edit": 24.32,
+  "dll": "select-2.dll",
+  "env": {
+   "MUSE_FFN": "ffn-sel.bin",
+   "MUSE_FFN_KEEP": "10",
+   "MUSE_FFN_LOG": "ffn.log",
+   "MUSE_OUT": "out-1bit.bin",
+   "MUSE_OUT_LOG": "out.log"
+  },
+  "args": null,
+  "plan": {
+   "t": 8
+  },
+  "logs": {
+   "MUSE_FFN_LOG": "calls=4400 used=0.1039 ms_per_layer=2.027\n",
+   "MUSE_OUT_LOG": "calls=450 tokens=962 exact_per_token=109.1 ms_per_call=11.095\n"
+  },
+  "questions": 0
+ },
+ {
+  "id": "015",
+  "name": "10% + 1bit単語表 (20スレッド)",
+  "chat": 14.76,
+  "edit": 27.34,
+  "dll": "select-2.dll",
+  "env": {
+   "MUSE_FFN": "ffn-sel.bin",
+   "MUSE_FFN_KEEP": "10",
+   "MUSE_FFN_LOG": "ffn.log",
+   "MUSE_OUT": "out-1bit.bin",
+   "MUSE_OUT_LOG": "out.log"
+  },
+  "args": null,
+  "plan": {
+   "t": 20
+  },
+  "logs": {
+   "MUSE_FFN_LOG": "calls=4400 used=0.1043 ms_per_layer=1.793\n",
+   "MUSE_OUT_LOG": "calls=450 tokens=962 exact_per_token=106.5 ms_per_call=8.148\n"
+  },
+  "questions": 0
+ },
+ {
+  "id": "016",
+  "name": "1bit単語表だけ",
+  "chat": 11.47,
+  "edit": 23.56,
+  "dll": "select-2.dll",
+  "env": {
+   "MUSE_OUT": "out-1bit.bin",
+   "MUSE_OUT_LOG": "out.log"
+  },
+  "args": null,
+  "plan": null,
+  "logs": {
+   "MUSE_OUT_LOG": "calls=450 tokens=834 exact_per_token=121.3 ms_per_call=7.525\n"
+  },
+  "questions": 0
+ },
+ {
+  "id": "022",
+  "name": "第3版 4% + 1bit単語表",
+  "chat": 16.18,
+  "edit": 28.76,
+  "dll": "select-4.dll",
+  "env": {
+   "MUSE_FFN": "ffn-sel3.bin",
+   "MUSE_FFN_KEEP": "4",
+   "MUSE_FFN_LOG": "ffn.log",
+   "MUSE_OUT": "out-1bit.bin",
+   "MUSE_OUT_LOG": "out.log"
+  },
+  "args": null,
+  "plan": null,
+  "logs": {
+   "MUSE_FFN_LOG": "calls=4400 cand=0.2192 used=0.0335 ms_per_layer=1.363\n",
+   "MUSE_OUT_LOG": "calls=450 exact_per_token=94.0 ms_per_call=9.878 | single n=415 table=0.05 scan=2.78 wait=0.02 exact=5.69 | multi n=35 table=0.13 scan=10.66 wait=0.11 exact=14.86"
+  },
+  "questions": 0
+ },
+ {
+  "id": "023",
+  "name": "第3版 4% (単語表はそのまま)",
+  "chat": 15.41,
+  "edit": 23.88,
+  "dll": "select-4.dll",
+  "env": {
+   "MUSE_FFN": "ffn-sel3.bin",
+   "MUSE_FFN_KEEP": "4",
+   "MUSE_FFN_LOG": "ffn.log"
+  },
+  "args": null,
+  "plan": null,
+  "logs": {
+   "MUSE_FFN_LOG": "calls=4400 cand=0.2201 used=0.0346 ms_per_layer=1.308\n"
+  },
+  "questions": 0
+ },
+ {
+  "id": "024",
+  "name": "第3版+1bit SSD読み修正",
+  "chat": 17.38,
+  "edit": 28.87,
+  "dll": "select-5.dll",
+  "env": {
+   "MUSE_FFN": "ffn-sel3.bin",
+   "MUSE_FFN_KEEP": "4",
+   "MUSE_FFN_LOG": "ffn.log",
+   "MUSE_OUT": "out-1bit.bin",
+   "MUSE_OUT_LOG": "out.log"
+  },
+  "args": null,
+  "plan": null,
+  "logs": {
+   "MUSE_FFN_LOG": "calls=4400 cand=0.2210 used=0.0345 ms_per_layer=1.293\n",
+   "MUSE_OUT_LOG": "calls=450 exact_per_token=94.6 ms_per_call=3.438 | single n=418 table=0.05 scan=2.75 wait=0.02 exact=0.05 | multi n=32 table=0.10 scan=10.36 wait=0.11 exact=0.21"
+  },
+  "questions": 0
+ },
+ {
+  "id": "031",
+  "name": "まとめ計算",
+  "chat": 17.9,
+  "edit": 38.57,
+  "dll": "select-6.dll",
+  "env": {
+   "MUSE_FFN": "ffn-sel3.bin",
+   "MUSE_FFN_LOG": "ffn.log",
+   "MUSE_OUT": "out-1bit.bin",
+   "MUSE_OUT_LOG": "out.log",
+   "MUSE_FFN_KEEP": "4"
+  },
+  "args": null,
+  "plan": null,
+  "logs": {
+   "MUSE_FFN_LOG": "cand=0.2253 used=0.0363 gap=0.394 | single n=4169 tokens=1.0 ms_per_layer=1.295 | multi n=231 tokens=14.0 ms_per_layer=6.268",
+   "MUSE_OUT_LOG": "calls=450 exact_per_token=148.7 ms_per_call=3.666 | single n=417 table=0.05 scan=3.02 wait=0.02 exact=0.06 | multi n=33 table=0.10 scan=9.88 wait=0.10 exact=0.23"
+  },
+  "questions": 0
+ },
+ {
+  "id": "032",
+  "name": "まとめ計算+先読み4",
+  "chat": 17.75,
+  "edit": 37.7,
+  "dll": "select-6.dll",
+  "env": {
+   "MUSE_FFN": "ffn-sel3.bin",
+   "MUSE_FFN_LOG": "ffn.log",
+   "MUSE_OUT": "out-1bit.bin",
+   "MUSE_OUT_LOG": "out.log",
+   "MUSE_FFN_KEEP": "4p4"
+  },
+  "args": null,
+  "plan": null,
+  "logs": {
+   "MUSE_FFN_LOG": "cand=0.2243 used=0.0357 gap=0.512 | single n=4125 tokens=1.0 ms_per_layer=1.156 | multi n=275 tokens=14.5 ms_per_layer=6.830",
+   "MUSE_OUT_LOG": "calls=450 exact_per_token=135.1 ms_per_call=3.597 | single n=416 table=0.05 scan=2.93 wait=0.02 exact=0.06 | multi n=34 table=0.10 scan=9.72 wait=0.12 exact=0.23"
+  },
+  "questions": 0
+ },
+ {
+  "id": "033",
+  "name": "まとめ計算+先読み6",
+  "chat": 17.61,
+  "edit": 39.21,
+  "dll": "select-6.dll",
+  "env": {
+   "MUSE_FFN": "ffn-sel3.bin",
+   "MUSE_FFN_LOG": "ffn.log",
+   "MUSE_OUT": "out-1bit.bin",
+   "MUSE_OUT_LOG": "out.log",
+   "MUSE_FFN_KEEP": "4p6"
+  },
+  "args": null,
+  "plan": null,
+  "logs": {
+   "MUSE_FFN_LOG": "cand=0.2235 used=0.0344 gap=0.575 | single n=4048 tokens=1.0 ms_per_layer=1.180 | multi n=352 tokens=15.1 ms_per_layer=7.080",
+   "MUSE_OUT_LOG": "calls=450 exact_per_token=264.2 ms_per_call=3.640 | single n=415 table=0.05 scan=2.92 wait=0.02 exact=0.09 | multi n=35 table=0.10 scan=9.88 wait=0.10 exact=0.25"
+  },
+  "questions": 0
+ },
+ {
+  "id": "041",
+  "name": "GPUクロック固定",
+  "chat": 17.91,
+  "edit": 40.61,
+  "dll": "select-6.dll",
+  "env": {
+   "MUSE_FFN": "ffn-sel3.bin",
+   "MUSE_FFN_LOG": "ffn.log",
+   "MUSE_OUT": "out-1bit.bin",
+   "MUSE_OUT_LOG": "out.log",
+   "MUSE_FFN_KEEP": "4"
+  },
+  "args": null,
+  "plan": null,
+  "logs": {
+   "MUSE_FFN_LOG": "cand=0.2232 used=0.0345 gap=0.388 | single n=4048 tokens=1.0 ms_per_layer=1.310 | multi n=352 tokens=15.1 ms_per_layer=6.695",
+   "MUSE_OUT_LOG": "calls=450 exact_per_token=237.9 ms_per_call=3.744 | single n=415 table=0.05 scan=2.99 wait=0.02 exact=0.09 | multi n=35 table=0.11 scan=10.44 wait=0.11 exact=0.23"
+  },
+  "questions": 0
+ },
+ {
+  "id": "044",
+  "name": "GPUクロック固定",
+  "chat": 17.95,
+  "edit": 38.02,
+  "dll": "select-6.dll",
+  "env": {
+   "MUSE_FFN": "ffn-sel3.bin",
+   "MUSE_FFN_LOG": "ffn.log",
+   "MUSE_OUT": "out-1bit.bin",
+   "MUSE_OUT_LOG": "out.log",
+   "MUSE_FFN_KEEP": "4"
+  },
+  "args": null,
+  "plan": null,
+  "logs": {
+   "MUSE_FFN_LOG": "cand=0.2254 used=0.0365 gap=0.397 | single n=4180 tokens=1.0 ms_per_layer=1.286 | multi n=220 tokens=13.9 ms_per_layer=6.446",
+   "MUSE_OUT_LOG": "calls=450 exact_per_token=151.5 ms_per_call=3.545 | single n=417 table=0.05 scan=2.90 wait=0.02 exact=0.06 | multi n=33 table=0.10 scan=9.70 wait=0.07 exact=0.24"
+  },
+  "questions": 0
+ },
+ {
+  "id": "045",
+  "name": "GPUクロック固定+言い回しの先読み",
+  "chat": 16.24,
+  "edit": 44.7,
+  "dll": "select-6.dll",
+  "env": {
+   "MUSE_FFN": "ffn-sel3.bin",
+   "MUSE_FFN_LOG": "ffn.log",
+   "MUSE_OUT": "out-1bit.bin",
+   "MUSE_OUT_LOG": "out.log",
+   "MUSE_FFN_KEEP": "4"
+  },
+  "args": {
+   "--spec-type": "ngram-mod,ngram-cache",
+   "-lcd": "phrases.bin"
+  },
+  "plan": null,
+  "logs": {
+   "MUSE_FFN_LOG": "cand=0.2263 used=0.0362 gap=0.447 | single n=2387 tokens=1.0 ms_per_layer=1.297 | multi n=913 tokens=8.7 ms_per_layer=4.305",
+   "MUSE_OUT_LOG": "calls=350 exact_per_token=562.8 ms_per_call=4.528 | single n=230 table=0.05 scan=2.95 wait=0.02 exact=0.07 | multi n=120 table=0.07 scan=6.37 wait=0.08 exact=0.78"
+  },
+  "questions": 0
+ },
+ {
+  "id": "046",
+  "name": "GPUクロック固定 (2回目)",
+  "chat": 17.45,
+  "edit": 39.05,
+  "dll": "select-6.dll",
+  "env": {
+   "MUSE_FFN": "ffn-sel3.bin",
+   "MUSE_FFN_LOG": "ffn.log",
+   "MUSE_OUT": "out-1bit.bin",
+   "MUSE_OUT_LOG": "out.log",
+   "MUSE_FFN_KEEP": "4"
+  },
+  "args": null,
+  "plan": null,
+  "logs": {
+   "MUSE_FFN_LOG": "cand=0.2254 used=0.0348 gap=0.409 | single n=4048 tokens=1.0 ms_per_layer=1.321 | multi n=352 tokens=14.8 ms_per_layer=7.185",
+   "MUSE_OUT_LOG": "calls=450 exact_per_token=130.0 ms_per_call=3.706 | single n=415 table=0.05 scan=2.97 wait=0.02 exact=0.05 | multi n=35 table=0.10 scan=10.39 wait=0.13 exact=0.31"
+  },
+  "questions": 0
+ },
+ {
+  "id": "051",
+  "name": "tanh改良",
+  "chat": 18.09,
+  "edit": 39.64,
+  "dll": "select-7.dll",
+  "env": {
+   "MUSE_FFN": "ffn-sel3.bin",
+   "MUSE_FFN_LOG": "ffn.log",
+   "MUSE_OUT": "out-1bit.bin",
+   "MUSE_OUT_LOG": "out.log",
+   "MUSE_FFN_KEEP": "4"
+  },
+  "args": null,
+  "plan": null,
+  "logs": {
+   "MUSE_FFN_LOG": "cand=0.2227 used=0.0343 gap=0.409 | single n=4048 tokens=1.0 ms_per_layer=1.293 | multi n=352 tokens=15.1 ms_per_layer=7.257",
+   "MUSE_OUT_LOG": "calls=450 exact_per_token=119.5 ms_per_call=3.671 | single n=415 table=0.05 scan=2.94 wait=0.02 exact=0.05 | multi n=35 table=0.10 scan=10.49 wait=0.14 exact=0.28"
+  },
+  "questions": 0
+ },
+ {
+  "id": "052",
+  "name": "tanh改良+余裕1.0",
+  "chat": 18.2,
+  "edit": 40.95,
+  "dll": "select-7.dll",
+  "env": {
+   "MUSE_FFN": "ffn-sel3.bin",
+   "MUSE_FFN_LOG": "ffn.log",
+   "MUSE_OUT": "out-1bit.bin",
+   "MUSE_OUT_LOG": "out.log",
+   "MUSE_FFN_KEEP": "4g1.0"
+  },
+  "args": null,
+  "plan": null,
+  "logs": {
+   "MUSE_FFN_LOG": "cand=0.1529 used=0.0339 gap=0.401 | single n=4048 tokens=1.0 ms_per_layer=1.204 | multi n=352 tokens=15.1 ms_per_layer=6.786",
+   "MUSE_OUT_LOG": "calls=450 exact_per_token=145.8 ms_per_call=3.684 | single n=415 table=0.05 scan=2.91 wait=0.02 exact=0.06 | multi n=35 table=0.11 scan=10.79 wait=0.16 exact=0.28"
+  },
+  "questions": 0
+ },
+ {
+  "id": "054",
+  "name": "tanh改良 12スレッド",
+  "chat": 17.9,
+  "edit": 37.56,
+  "dll": "select-7.dll",
+  "env": {
+   "MUSE_FFN": "ffn-sel3.bin",
+   "MUSE_FFN_LOG": "ffn.log",
+   "MUSE_OUT": "out-1bit.bin",
+   "MUSE_OUT_LOG": "out.log",
+   "MUSE_FFN_KEEP": "4"
+  },
+  "args": null,
+  "plan": {
+   "t": 12
+  },
+  "logs": {
+   "MUSE_FFN_LOG": "cand=0.2255 used=0.0355 gap=0.418 | single n=4114 tokens=1.0 ms_per_layer=1.339 | multi n=286 tokens=14.6 ms_per_layer=7.253",
+   "MUSE_OUT_LOG": "calls=450 exact_per_token=165.9 ms_per_call=3.773 | single n=416 table=0.05 scan=3.01 wait=0.02 exact=0.07 | multi n=34 table=0.11 scan=10.97 wait=0.17 exact=0.28"
+  },
+  "questions": 0
+ },
+ {
+  "id": "055",
+  "name": "tanh改良 18スレッド",
+  "chat": 17.8,
+  "edit": 39.34,
+  "dll": "select-7.dll",
+  "env": {
+   "MUSE_FFN": "ffn-sel3.bin",
+   "MUSE_FFN_LOG": "ffn.log",
+   "MUSE_OUT": "out-1bit.bin",
+   "MUSE_OUT_LOG": "out.log",
+   "MUSE_FFN_KEEP": "4"
+  },
+  "args": null,
+  "plan": {
+   "t": 18
+  },
+  "logs": {
+   "MUSE_FFN_LOG": "cand=0.2224 used=0.0344 gap=0.443 | single n=4048 tokens=1.0 ms_per_layer=1.316 | multi n=352 tokens=15.1 ms_per_layer=7.328",
+   "MUSE_OUT_LOG": "calls=450 exact_per_token=134.3 ms_per_call=3.747 | single n=415 table=0.05 scan=2.98 wait=0.02 exact=0.06 | multi n=35 table=0.07 scan=10.70 wait=0.19 exact=0.30"
+  },
+  "questions": 0
+ },
+ {
+  "id": "061",
+  "name": "余裕1.0+言い回し(文脈の短い一致なし)",
+  "chat": 19.42,
+  "edit": 43.89,
+  "dll": "select-7.dll",
+  "env": {
+   "MUSE_FFN": "ffn-sel3.bin",
+   "MUSE_FFN_LOG": "ffn.log",
+   "MUSE_OUT": "out-1bit.bin",
+   "MUSE_OUT_LOG": "out.log",
+   "MUSE_FFN_KEEP": "4g1.0"
+  },
+  "args": {
+   "--spec-type": "ngram-mod,ngram-cache",
+   "-lcd": "phrases.bin"
+  },
+  "plan": null,
+  "logs": {
+   "MUSE_FFN_LOG": "cand=0.1491 used=0.0321 gap=0.410 | single n=3564 tokens=1.0 ms_per_layer=1.167 | multi n=836 tokens=10.4 ms_per_layer=4.384",
+   "MUSE_OUT_LOG": "calls=400 exact_per_token=188.4 ms_per_call=3.795 | single n=330 table=0.05 scan=2.97 wait=0.02 exact=0.06 | multi n=70 table=0.08 scan=6.64 wait=0.08 exact=0.28"
+  },
+  "questions": 0
+ },
+ {
+  "id": "062",
+  "name": "+コア割り当て",
+  "chat": 17.35,
+  "edit": 44.91,
+  "dll": "select-7.dll",
+  "env": {
+   "MUSE_FFN": "ffn-sel3.bin",
+   "MUSE_FFN_LOG": "ffn.log",
+   "MUSE_OUT": "out-1bit.bin",
+   "MUSE_OUT_LOG": "out.log",
+   "MUSE_FFN_KEEP": "4g1.0"
+  },
+  "args": {
+   "--spec-type": "ngram-mod,ngram-cache",
+   "-lcd": "phrases.bin",
+   "-C": "0xFF555",
+   "--cpu-strict": "1"
+  },
+  "plan": null,
+  "logs": {
+   "MUSE_FFN_LOG": "cand=0.1600 used=0.0376 gap=1.037 | single n=2926 tokens=1.0 ms_per_layer=1.212 | multi n=374 tokens=6.3 ms_per_layer=3.293",
+   "MUSE_OUT_LOG": "calls=350 exact_per_token=264.4 ms_per_call=3.952 | single n=293 table=0.19 scan=2.91 wait=0.04 exact=0.18 | multi n=57 table=0.24 scan=6.33 wait=0.11 exact=0.52"
+  },
+  "questions": 0
+ },
+ {
+  "id": "063",
+  "name": "+poll100",
+  "chat": 19.47,
+  "edit": 45.84,
+  "dll": "select-7.dll",
+  "env": {
+   "MUSE_FFN": "ffn-sel3.bin",
+   "MUSE_FFN_LOG": "ffn.log",
+   "MUSE_OUT": "out-1bit.bin",
+   "MUSE_OUT_LOG": "out.log",
+   "MUSE_FFN_KEEP": "4g1.0"
+  },
+  "args": {
+   "--spec-type": "ngram-mod,ngram-cache",
+   "-lcd": "phrases.bin",
+   "--poll": "100"
+  },
+  "plan": null,
+  "logs": {
+   "MUSE_FFN_LOG": "cand=0.1614 used=0.0377 gap=0.428 | single n=2915 tokens=1.0 ms_per_layer=1.215 | multi n=385 tokens=6.1 ms_per_layer=3.257",
+   "MUSE_OUT_LOG": "calls=350 exact_per_token=263.1 ms_per_call=3.712 | single n=292 table=0.05 scan=2.99 wait=0.02 exact=0.07 | multi n=58 table=0.07 scan=6.17 wait=0.09 exact=0.35"
+  },
+  "questions": 0
+ },
+ {
+  "id": "070",
+  "name": "質問 今の最速版",
+  "chat": 10.55,
+  "edit": 10.38,
+  "dll": null,
+  "env": null,
+  "args": null,
+  "plan": null,
+  "logs": {},
+  "questions": 12
+ },
+ {
+  "id": "071",
+  "name": "質問 新しい版",
+  "chat": 18.49,
+  "edit": 19.13,
+  "dll": "select-7.dll",
+  "env": {
+   "MUSE_FFN": "ffn-sel3.bin",
+   "MUSE_FFN_LOG": "ffn.log",
+   "MUSE_OUT": "out-1bit.bin",
+   "MUSE_OUT_LOG": "out.log",
+   "MUSE_FFN_KEEP": "4g1.0"
+  },
+  "args": {
+   "--spec-type": "ngram-mod,ngram-cache",
+   "-lcd": "phrases.bin"
+  },
+  "plan": null,
+  "logs": {
+   "MUSE_FFN_LOG": "cand=0.1494 used=0.0345 gap=0.445 | single n=31559 tokens=1.0 ms_per_layer=1.210 | multi n=4741 tokens=6.3 ms_per_layer=3.301",
+   "MUSE_OUT_LOG": "calls=3250 exact_per_token=427.5 ms_per_call=3.244 | single n=2857 table=0.05 scan=2.80 wait=0.02 exact=0.06 | multi n=393 table=0.06 scan=4.95 wait=0.06 exact=0.46"
+  },
+  "questions": 12
+ },
+ {
+  "id": "080",
+  "name": "単語選び 列をしぼる a",
+  "chat": 19.1,
+  "edit": 45.85,
+  "dll": "select-8.dll",
+  "env": {
+   "MUSE_FFN": "ffn-sel3.bin",
+   "MUSE_FFN_LOG": "ffn.log",
+   "MUSE_OUT": "out3a.bin",
+   "MUSE_OUT_LOG": "out.log",
+   "MUSE_FFN_KEEP": "4g1.0"
+  },
+  "args": {
+   "--spec-type": "ngram-mod,ngram-cache",
+   "-lcd": "phrases.bin",
+   "--poll": "100"
+  },
+  "plan": null,
+  "logs": {
+   "MUSE_FFN_LOG": "cand=0.1628 used=0.0380 gap=0.442 | single n=2915 tokens=1.0 ms_per_layer=1.216 | multi n=385 tokens=6.0 ms_per_layer=3.304",
+   "MUSE_OUT_LOG": "calls=350 exact_per_token=269.8 ms_per_call=3.484 | single n=293 table=0.06 scan=2.73 wait=0.02 exact=0.06 | multi n=57 table=0.10 scan=6.07 wait=0.10 exact=0.37"
+  },
+  "questions": 0
+ },
+ {
+  "id": "081",
+  "name": "単語選び 列をしぼる b",
+  "chat": 19.74,
+  "edit": 43.15,
+  "dll": "select-8.dll",
+  "env": {
+   "MUSE_FFN": "ffn-sel3.bin",
+   "MUSE_FFN_LOG": "ffn.log",
+   "MUSE_OUT": "out3b.bin",
+   "MUSE_OUT_LOG": "out.log",
+   "MUSE_FFN_KEEP": "4g1.0"
+  },
+  "args": {
+   "--spec-type": "ngram-mod,ngram-cache",
+   "-lcd": "phrases.bin",
+   "--poll": "100"
+  },
+  "plan": null,
+  "logs": {
+   "MUSE_FFN_LOG": "cand=0.1483 used=0.0315 gap=0.472 | single n=3388 tokens=1.0 ms_per_layer=1.226 | multi n=1012 tokens=10.0 ms_per_layer=4.565",
+   "MUSE_OUT_LOG": "calls=350 exact_per_token=3406.6 ms_per_call=3.316 | single n=292 table=0.05 scan=1.97 wait=0.02 exact=0.43 | multi n=58 table=0.08 scan=4.32 wait=0.05 exact=3.12"
+  },
+  "questions": 0
+ },
+ {
+  "id": "082",
+  "name": "単語選び 列をしぼる c",
+  "chat": 18.62,
+  "edit": 41.31,
+  "dll": "select-8.dll",
+  "env": {
+   "MUSE_FFN": "ffn-sel3.bin",
+   "MUSE_FFN_LOG": "ffn.log",
+   "MUSE_OUT": "out3c.bin",
+   "MUSE_OUT_LOG": "out.log",
+   "MUSE_FFN_KEEP": "4g1.0"
+  },
+  "args": {
+   "--spec-type": "ngram-mod,ngram-cache",
+   "-lcd": "phrases.bin",
+   "--poll": "100"
+  },
+  "plan": null,
+  "logs": {
+   "MUSE_FFN_LOG": "cand=0.1505 used=0.0324 gap=0.456 | single n=3509 tokens=1.0 ms_per_layer=1.216 | multi n=891 tokens=10.0 ms_per_layer=4.466",
+   "MUSE_OUT_LOG": "calls=400 exact_per_token=22629.7 ms_per_call=6.364 | single n=325 table=0.05 scan=1.52 wait=0.01 exact=2.13 | multi n=75 table=0.08 scan=3.58 wait=0.04 exact=14.16"
+  },
+  "questions": 0
+ },
+ {
+  "id": "090",
+  "name": "知識 今の版",
+  "chat": 10.55,
+  "edit": 10.38,
+  "dll": null,
+  "env": null,
+  "args": null,
+  "plan": null,
+  "logs": {},
+  "questions": 24
+ },
+ {
+  "id": "091",
+  "name": "知識 新しい版",
+  "chat": 18.57,
+  "edit": 18.95,
+  "dll": "select-7.dll",
+  "env": {
+   "MUSE_FFN": "ffn-sel3.bin",
+   "MUSE_FFN_LOG": "ffn.log",
+   "MUSE_OUT": "out-1bit.bin",
+   "MUSE_OUT_LOG": "out.log",
+   "MUSE_FFN_KEEP": "4g1.0"
+  },
+  "args": {
+   "--spec-type": "ngram-mod,ngram-cache",
+   "-lcd": "phrases.bin"
+  },
+  "plan": null,
+  "logs": {
+   "MUSE_FFN_LOG": "cand=0.1589 used=0.0370 gap=0.436 | single n=50061 tokens=1.0 ms_per_layer=1.261 | multi n=6039 tokens=7.8 ms_per_layer=3.942",
+   "MUSE_OUT_LOG": "calls=5150 exact_per_token=699.4 ms_per_call=3.488 | single n=4648 table=0.05 scan=2.97 wait=0.02 exact=0.11 | multi n=502 table=0.07 scan=5.77 wait=0.07 exact=0.68"
+  },
+  "questions": 24
+ },
+ {
+  "id": "100",
+  "name": "select-9 準備を分担 列なし",
+  "chat": 19.58,
+  "edit": 46.69,
+  "dll": "select-9.dll",
+  "env": {
+   "MUSE_FFN": "ffn-sel3.bin",
+   "MUSE_FFN_LOG": "ffn.log",
+   "MUSE_OUT": "out3b.bin",
+   "MUSE_OUT_LOG": "out.log",
+   "MUSE_FFN_KEEP": "4g1.0"
+  },
+  "args": {
+   "--spec-type": "ngram-mod,ngram-cache",
+   "-lcd": "phrases.bin",
+   "--poll": "100"
+  },
+  "plan": null,
+  "logs": {
+   "MUSE_FFN_LOG": "cand=0.1612 used=0.0377 gap=0.434 | single n=2915 tokens=1.0 ms_per_layer=1.138 | multi n=385 tokens=6.3 ms_per_layer=3.149",
+   "MUSE_OUT_LOG": "calls=350 exact_per_token=3599.3 ms_per_call=3.582 | single n=292 table=0.04 scan=2.18 wait=0.02 exact=0.48 | multi n=58 table=0.05 scan=4.33 wait=0.04 exact=3.47"
+  },
+  "questions": 0
+ },
+ {
+  "id": "101",
+  "name": "列をしぼる 余裕1.0",
+  "chat": 20.12,
+  "edit": 47.94,
+  "dll": "select-9.dll",
+  "env": {
+   "MUSE_FFN": "ffn-sel3.bin",
+   "MUSE_FFN_LOG": "ffn.log",
+   "MUSE_OUT": "out3b.bin",
+   "MUSE_OUT_LOG": "out.log",
+   "MUSE_FFN_KEEP": "4g1.0c"
+  },
+  "args": {
+   "--spec-type": "ngram-mod,ngram-cache",
+   "-lcd": "phrases.bin",
+   "--poll": "100"
+  },
+  "plan": null,
+  "logs": {
+   "MUSE_FFN_LOG": "cand=0.2587 used=0.0379 gap=0.404 | single n=2926 tokens=1.0 ms_per_layer=1.072 | multi n=374 tokens=6.1 ms_per_layer=3.207",
+   "MUSE_OUT_LOG": "calls=350 exact_per_token=3662.3 ms_per_call=3.584 | single n=294 table=0.04 scan=2.18 wait=0.02 exact=0.52 | multi n=56 table=0.05 scan=4.38 wait=0.05 exact=3.45"
+  },
+  "questions": 0
+ },
+ {
+  "id": "102",
+  "name": "列をしぼる 余裕0.7",
+  "chat": 20.17,
+  "edit": 48.2,
+  "dll": "select-9.dll",
+  "env": {
+   "MUSE_FFN": "ffn-sel3.bin",
+   "MUSE_FFN_LOG": "ffn.log",
+   "MUSE_OUT": "out3b.bin",
+   "MUSE_OUT_LOG": "out.log",
+   "MUSE_FFN_KEEP": "4g0.7c"
+  },
+  "args": {
+   "--spec-type": "ngram-mod,ngram-cache",
+   "-lcd": "phrases.bin",
+   "--poll": "100"
+  },
+  "plan": null,
+  "logs": {
+   "MUSE_FFN_LOG": "cand=0.1957 used=0.0363 gap=0.407 | single n=2882 tokens=1.0 ms_per_layer=0.959 | multi n=418 tokens=6.0 ms_per_layer=2.852",
+   "MUSE_OUT_LOG": "calls=350 exact_per_token=3358.0 ms_per_call=3.491 | single n=289 table=0.04 scan=2.18 wait=0.02 exact=0.40 | multi n=61 table=0.05 scan=4.24 wait=0.04 exact=3.20"
+  },
+  "questions": 0
+ },
+ {
+  "id": "103",
+  "name": "列をしぼる 余裕1.0 2回目",
+  "chat": 19.84,
+  "edit": 45.92,
+  "dll": "select-9.dll",
+  "env": {
+   "MUSE_FFN": "ffn-sel3.bin",
+   "MUSE_FFN_LOG": "ffn.log",
+   "MUSE_OUT": "out3b.bin",
+   "MUSE_OUT_LOG": "out.log",
+   "MUSE_FFN_KEEP": "4g1.0c"
+  },
+  "args": {
+   "--spec-type": "ngram-mod,ngram-cache",
+   "-lcd": "phrases.bin",
+   "--poll": "100"
+  },
+  "plan": null,
+  "logs": {
+   "MUSE_FFN_LOG": "cand=0.2563 used=0.0378 gap=0.419 | single n=2937 tokens=1.0 ms_per_layer=1.074 | multi n=363 tokens=6.4 ms_per_layer=3.253",
+   "MUSE_OUT_LOG": "calls=350 exact_per_token=3725.5 ms_per_call=3.576 | single n=295 table=0.04 scan=2.17 wait=0.02 exact=0.52 | multi n=55 table=0.06 scan=4.45 wait=0.06 exact=3.47"
+  },
+  "questions": 0
+ },
+ {
+  "id": "110",
+  "name": "質問36個 20tok/s版",
+  "chat": 21.44,
+  "edit": 19.13,
+  "dll": "select-9.dll",
+  "env": {
+   "MUSE_FFN": "ffn-sel3.bin",
+   "MUSE_FFN_LOG": "ffn.log",
+   "MUSE_OUT": "out3b.bin",
+   "MUSE_OUT_LOG": "out.log",
+   "MUSE_FFN_KEEP": "4g1.0c"
+  },
+  "args": {
+   "--spec-type": "ngram-mod,ngram-cache",
+   "-lcd": "phrases.bin",
+   "--poll": "100"
+  },
+  "plan": null,
+  "logs": {
+   "MUSE_FFN_LOG": "cand=0.2446 used=0.0362 gap=0.440 | single n=82632 tokens=1.0 ms_per_layer=1.113 | multi n=10868 tokens=5.9 ms_per_layer=3.218",
+   "MUSE_OUT_LOG": "calls=8450 exact_per_token=4247.2 ms_per_call=3.119 | single n=7539 table=0.04 scan=2.18 wait=0.02 exact=0.60 | multi n=911 table=0.04 scan=3.34 wait=0.04 exact=2.05"
+  },
+  "questions": 36
+ }
+]
