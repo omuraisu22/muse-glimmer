@@ -4,12 +4,14 @@
 止めるときは、この画面を閉じる。6時間なにも指示がなければ自分で終わる。
 """
 import json, os, re, shutil, subprocess, time, traceback
+from pathlib import Path
 import glimmer_fast as gf
 import glimmer_kernel as gk
 
 ROOT, G = gf.ROOT, gf.G
 LOOP, SEL = ROOT / "loop", G / "llama-sel"
 Q8 = r"D:\MuseWorkspace\glimmer-src\Muse-Glimmer-1.5-30B-Q8_0.gguf"
+gk.MODELS["IQ3"] = Path(r"D:\MuseWorkspace\glimmer-old\Muse-Glimmer-1.5-30B-IQ3_XXS.gguf")  # 最初の3bit版 (比べる用)
 NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,60}")
 ENV = {"MUSE_FFN", "MUSE_FFN_KEEP", "MUSE_FFN_LOG", "MUSE_OUT", "MUSE_OUT_RANGE", "MUSE_OUT_LOG"}
 PLAN = {"t", "kvgpu", "ctx", "gpu", "ub", "ngram"}
@@ -127,10 +129,12 @@ def awake(on):
 def main():
     LOOP.mkdir(exist_ok=True)
     print("Glimmer の測定係です。指示を待っています。止めるときは、この画面を閉じてください。\n", flush=True)
+    for p in LOOP.glob("next-*.json"):  # 新しい版で開いたときから測るもの
+        p.rename(p.with_name(p.name.replace("next-", "job-", 1)))
     last = time.time()
     while time.time() - last < 6 * 3600:
         try:
-            (LOOP / "alive.txt").write_text(time.strftime("%m/%d %H:%M:%S") + " v3", encoding="utf-8")
+            (LOOP / "alive.txt").write_text(time.strftime("%m/%d %H:%M:%S") + " v4", encoding="utf-8")
         except OSError:
             pass  # 読まれている最中
         awake(False)

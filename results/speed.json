@@ -826,5 +826,80 @@
    "MUSE_OUT_LOG": "calls=8450 exact_per_token=4247.2 ms_per_call=3.119 | single n=7539 table=0.04 scan=2.18 wait=0.02 exact=0.60 | multi n=911 table=0.04 scan=3.34 wait=0.04 exact=2.05"
   },
   "questions": 36
+ },
+ {
+  "id": "122",
+  "name": "質問36個 作り直した見積もり",
+  "chat": 26.52,
+  "edit": 18.84,
+  "dll": "select-10.dll",
+  "env": {
+   "MUSE_FFN": "ffn-sel3.bin",
+   "MUSE_FFN_LOG": "ffn.log",
+   "MUSE_OUT": "out3b.bin",
+   "MUSE_OUT_LOG": "out.log",
+   "MUSE_FFN_KEEP": "4g1.0cr"
+  },
+  "args": {
+   "--spec-type": "ngram-mod,ngram-cache",
+   "-lcd": "phrases.bin",
+   "--poll": "100"
+  },
+  "plan": null,
+  "logs": {
+   "MUSE_FFN_LOG": "cand=0.2460 used=0.0350 gap=0.579 | single n=86394 tokens=1.0 ms_per_layer=1.223 | multi n=11506 tokens=6.3 ms_per_layer=3.894",
+   "MUSE_OUT_LOG": "calls=8850 exact_per_token=4289.0 ms_per_call=3.292 | single n=7887 table=0.06 scan=2.19 wait=0.03 exact=0.69 | multi n=963 table=0.07 scan=3.87 wait=0.05 exact=2.02"
+  },
+  "questions": 36
+ },
+ {
+  "id": "123",
+  "name": "作り直した見積もり 再測定1",
+  "chat": 19.69,
+  "edit": 37.26,
+  "dll": "select-10.dll",
+  "env": {
+   "MUSE_FFN": "ffn-sel3.bin",
+   "MUSE_FFN_LOG": "ffn.log",
+   "MUSE_OUT": "out3b.bin",
+   "MUSE_OUT_LOG": "out.log",
+   "MUSE_FFN_KEEP": "4g1.0cr"
+  },
+  "args": {
+   "--spec-type": "ngram-mod,ngram-cache",
+   "-lcd": "phrases.bin",
+   "--poll": "100"
+  },
+  "plan": null,
+  "logs": {
+   "MUSE_FFN_LOG": "cand=0.2547 used=0.0332 gap=0.482 | single n=3652 tokens=1.0 ms_per_layer=1.084 | multi n=748 tokens=9.4 ms_per_layer=4.523",
+   "MUSE_OUT_LOG": "calls=450 exact_per_token=3648.2 ms_per_call=3.695 | single n=365 table=0.04 scan=2.12 wait=0.01 exact=0.34 | multi n=85 table=0.05 scan=4.72 wait=0.07 exact=3.92"
+  },
+  "questions": 0
+ },
+ {
+  "id": "124",
+  "name": "作り直した見積もり 再測定2",
+  "chat": 18.97,
+  "edit": 42.54,
+  "dll": "select-10.dll",
+  "env": {
+   "MUSE_FFN": "ffn-sel3.bin",
+   "MUSE_FFN_LOG": "ffn.log",
+   "MUSE_OUT": "out3b.bin",
+   "MUSE_OUT_LOG": "out.log",
+   "MUSE_FFN_KEEP": "4g1.0cr"
+  },
+  "args": {
+   "--spec-type": "ngram-mod,ngram-cache",
+   "-lcd": "phrases.bin",
+   "--poll": "100"
+  },
+  "plan": null,
+  "logs": {
+   "MUSE_FFN_LOG": "cand=0.2524 used=0.0320 gap=0.508 | single n=3498 tokens=1.0 ms_per_layer=1.120 | multi n=902 tokens=10.1 ms_per_layer=4.620",
+   "MUSE_OUT_LOG": "calls=400 exact_per_token=3516.0 ms_per_call=3.646 | single n=325 table=0.04 scan=2.09 wait=0.01 exact=0.41 | multi n=75 table=0.05 scan=4.67 wait=0.07 exact=3.63"
+  },
+  "questions": 0
  }
 ]
