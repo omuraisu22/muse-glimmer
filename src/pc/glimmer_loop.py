@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Glimmer の測定係。loop フォルダに置かれた「測定の指示 (job-*.json)」を順番に実行し、結果 (result-*.json) を書く。
-できるのは Glimmer の測定と、測定に使う補助ファイルの作成だけ。普段使う設定やモデルは変えない。
+できるのは Glimmer の測定と、測定に使う補助ファイル・試作モデル (V12x) の作成だけ。普段使う設定やモデルは変えない。
 止めるときは、この画面を閉じる。6時間なにも指示がなければ自分で終わる。
 """
 import json, os, re, shutil, subprocess, time, traceback
@@ -13,7 +13,7 @@ LOOP, SEL = ROOT / "loop", G / "llama-sel"
 Q8 = r"D:\MuseWorkspace\glimmer-src\Muse-Glimmer-1.5-30B-Q8_0.gguf"
 gk.MODELS["IQ3"] = Path(r"D:\MuseWorkspace\glimmer-old\Muse-Glimmer-1.5-30B-IQ3_XXS.gguf")  # 最初の3bit版 (比べる用)
 NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,60}")
-ENV = {"MUSE_FFN", "MUSE_FFN_KEEP", "MUSE_FFN_LOG", "MUSE_OUT", "MUSE_OUT_RANGE", "MUSE_OUT_LOG"}
+ENV = {"MUSE_FFN", "MUSE_FFN_KEEP", "MUSE_FFN_LOG", "MUSE_OUT", "MUSE_OUT_RANGE", "MUSE_OUT_LOG", "GGML_CUDA_GRAPH_OPT"}
 PLAN = {"t", "kvgpu", "ctx", "gpu", "ub", "ngram"}
 # 測定で変えてよい llama-server の設定 (値は数字か決まった名前、ファイルは loop の中だけ)
 FLAGS = {"--spec-type", "--poll", "--prio", "-t", "-tb", "-ub", "-b", "-C", "--cpu-strict", "-ncffn", "--spec-draft-n-max", "--spec-draft-n-min",
@@ -67,7 +67,22 @@ def make(j):
     return {"ok": r.returncode == 0, "sec": time.time() - t, "out": (r.stdout + r.stderr)[-800:], "size": out.stat().st_size if out.exists() else 0}
 
 
+def build(j):  # 直し方くらべ (glimmer_fix.py) の結果から、試作モデルを組み立てる
+    s = j["spec"]
+    if not re.fullmatch(r"V12\d", s["name"]) or set(s) - {"name", "auto", "pick", "mix", "graft", "scale"}:
+        raise ValueError("使えない指示です")
+    f = safe("build.json")
+    f.write_text(json.dumps(s, ensure_ascii=False), encoding="utf-8")
+    r = subprocess.run([str(ROOT / "bonsai" / ".venv" / "Scripts" / "python.exe"), str(ROOT / "glimmer_build.py"), str(f)],
+                       cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    out = (r.stdout + r.stderr).strip()
+    print("    " + "\n    ".join(x for x in out.splitlines() if "/731" not in x), flush=True)
+    return {"ok": r.returncode == 0, "out": out[-3000:]}
+
+
 def speed(j):
+    for p in G.glob("Muse-Glimmer-1.5-30B-V12?.gguf"):
+        gk.MODELS[p.stem.rsplit("-", 1)[1]] = p
     env = {k: str(v) for k, v in j.get("env", {}).items()}
     if set(env) - ENV or set(j.get("plan", {})) - PLAN:
         raise ValueError("使えない設定があります")
@@ -114,7 +129,7 @@ def speed(j):
     finally:
         gf.post = post
     logs = {k: open(env[k], encoding="utf-8").read() for k in ("MUSE_FFN_LOG", "MUSE_OUT_LOG") if k in env and os.path.exists(env[k])}
-    smi = subprocess.run(["nvidia-smi", "--query-gpu=clocks.sm,clocks.mem,temperature.gpu", "--format=csv,noheader"], capture_output=True, text=True).stdout.strip()
+    smi = subprocess.run(["nvidia-smi", "--query-gpu=clocks.sm,clocks.mem,temperature.gpu,pstate,clocks.max.mem,memory.used", "--format=csv,noheader"], capture_output=True, text=True).stdout.strip()
     if res:
         print(f"    会話 {res['new']['predicted_per_second']:.2f} / 修正 {res['edit']['predicted_per_second']:.2f} tok/s", flush=True)
     return {"ok": bool(res), "answers": answers, "result": res, "logs": logs, "gpu": smi}
@@ -134,7 +149,7 @@ def main():
     last = time.time()
     while time.time() - last < 6 * 3600:
         try:
-            (LOOP / "alive.txt").write_text(time.strftime("%m/%d %H:%M:%S") + " v4", encoding="utf-8")
+            (LOOP / "alive.txt").write_text(time.strftime("%m/%d %H:%M:%S") + " v5", encoding="utf-8")
         except OSError:
             pass  # 読まれている最中
         awake(False)
@@ -150,7 +165,7 @@ def main():
             t = time.time()
             try:
                 awake(True)  # 測定中だけ、PCをスリープさせない
-                d = {"make": make, "speed": speed}[j["kind"]](j)
+                d = {"make": make, "speed": speed, "build": build}[j["kind"]](j)
             except Exception as e:
                 d = {"ok": False, "error": f"{type(e).__name__}: {e}", "trace": traceback.format_exc()[-1500:]}
                 print(f"    失敗: {d['error']}", flush=True)
