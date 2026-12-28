@@ -360,31 +360,57 @@ def sign_table():  # 格子256 × 符号128。1回引くだけで8個の重み�
 TAB = sign_table()
 
 
-class Mat:
-    """1つの重み。ふだんは普通のメモリに置き、使うときだけ GPU に広げる"""
+def disk(name, make):
+    """大きな配列はファイルに置き、必要なところだけ読む (PC のメモリを使いすぎないように)"""
+    f = OUT / "cache" / name
+    if not f.exists():
+        f.parent.mkdir(exist_ok=True)
+        with open(str(f) + ".part", "wb") as o:
+            for a in make():
+                o.write(memoryview(np.ascontiguousarray(a)).cast("B"))
+        os.replace(str(f) + ".part", f)
+    return np.memmap(f, np.uint8, "c")
 
-    def __init__(self, raw, d, t):
+
+class Mat:
+    """1つの重み。中身はファイルに置き、使うときだけ GPU に広げる。
+    IQ2_XXS はもとの形のまま、ほかの形式は 8bit の整数と16個ごとの倍率に直して置く (誤差は 0.01% 以下)"""
+
+    def __init__(self, name, raw, d, t):  # raw: 中身、またはファイルの場所
         self.d, self.t = d, t
         if t == 16:
-            c = Codes(raw, d[1], d[0])
-            p = [c.grid, c.sg, c.ls, c.d]
-        else:
-            p = [decode(raw, d, t).to(BF)]
-        self.p = [x.cpu().pin_memory() if CUDA else x for x in p]
+            self.b = np.memmap(raw, np.uint8, "c") if isinstance(raw, Path) else disk(name, lambda: [raw])
+            return
+
+        def make():
+            w = decode(raw, d, t).view(d[1], -1, 16)
+            q, k = [], []
+            for i in range(0, d[1], 2048):
+                v = w[i:i + 2048].float()
+                a = v.abs().amax(-1).clamp_min(1e-30) / 127
+                q.append((v / a[..., None]).round().to(torch.int8).cpu().numpy()); k.append(a.cpu().numpy())
+            return q + k
+        self.b = disk(name, make)
 
     def get(self, sd=None):  # sd: 256個ごとの倍率 (対数)
-        p = [x.to(DEV, non_blocking=True) for x in self.p]
+        C, R = self.d[:2]
+        B = C // 256
+        k2 = None if sd is None else torch.exp(sd)[:, :, None]
         if self.t == 16:
-            g, s, ls, d = p
-            k = d[:, :, None] * (2 * ls.float() + 1)
-            if sd is not None:
-                k = k * torch.exp(sd)[:, :, None]
-            w = F.embedding(g.int().add_(s.int(), alpha=256), TAB)
-            w *= k.to(BF)[..., None, None]
-            return w.view(self.d[1], self.d[0])
-        if sd is not None:
-            return (p[0].view(self.d[1], -1, 256) * torch.exp(sd).to(BF)[..., None]).view(self.d[1], self.d[0])
-        return p[0]
+            b = torch.from_numpy(self.b).to(DEV).view(R, B, 66)
+            v = b[:, :, 2:].contiguous().view(R, B, 8, 8)
+            u = v[..., 4:].contiguous().view(torch.int32)
+            idx = torch.cat([(u >> 7 * l) & 127 for l in range(4)], -1).mul_(256).add_(v[..., :4])
+            k = b[:, :, :2].contiguous().view(torch.float16).float() * (2 * ((u[..., 0] >> 28) & 15) + 1)
+            del b, v, u
+            w = F.embedding(idx, TAB)
+            w *= (k if k2 is None else k * k2).to(BF)[..., None, None]
+        else:
+            n = R * C
+            w = torch.from_numpy(self.b[:n].view(np.int8)).to(DEV).to(BF).view(R, B, 16, 16)
+            k = torch.from_numpy(self.b[n:].view(np.float32)).to(DEV).view(R, B, 16)
+            w *= (k if k2 is None else k * k2).to(BF)[..., None]
+        return w.view(R, C)
 
 
 class LinD(torch.autograd.Function):
@@ -438,8 +464,11 @@ def logp(z):
 def flows(A, T8, ids, part, keep):
     """文章を流す。元のモデルは最後まで、20tok/s版は L0 層目の手前まで"""
     f = OUT / "flow.pt"
-    st = torch.load(f) if f.exists() else None
+    st = torch.load(f, mmap=True) if f.exists() else None
+    if st and st["l"] < LAYERS:
+        st = {k: v.clone() if torch.is_tensor(v) else v for k, v in st.items()}
     if st and st["l"] == LAYERS:
+        st = torch.load(f, mmap=True)
         return st["s"], st["t"]
     if st is None:
         pos = np.full(1 << 18, -1, np.int64)
@@ -484,9 +513,11 @@ def flows(A, T8, ids, part, keep):
             free()
         st["l"] = l + 1
         if l % 10 == 9 or l == LAYERS - 1:
-            torch.save(st, str(f) + ".part"); os.replace(str(f) + ".part", f)
+            torch.save({k: v.clone() if torch.is_tensor(v) else v for k, v in st.items()}, str(f) + ".part"); os.replace(str(f) + ".part", f)
         n = l + 1 - l_first
         say(f"準備 {l + 1}/{LAYERS} 層 (あと約{(time.time() - t_all) / n * (LAYERS - l - 1) / 60:.0f}分)")
+    del st, h
+    st = torch.load(f, mmap=True)
     return st["s"], st["t"]
 
 
@@ -500,17 +531,29 @@ class Tail:
         for l in range(L0, LAYERS):
             for x in AT + FF:
                 nm = f"blk.{l}.{x}.weight"
-                self.m[l, x] = Mat(A.raw(nm), *A.t[nm][:2])
+                self.m[l, x] = Mat(nm, A.raw(nm), *A.t[nm][:2])
         self.on = decode(A.raw("output_norm.weight"), *A.t["output_norm.weight"][:2])
-        d = T8.t["output.weight"][0]
+        d, _, at = T8.t["output.weight"]
         rb = d[0] // 32 * 34
-        raw = T8.raw("output.weight").reshape(d[1], rb)
-        self.O = torch.empty((len(keep), E), dtype=BF)
-        for i in range(0, len(keep), 8192):
-            k = keep[i:i + 8192]
-            self.O[i:i + 8192] = decode(raw[k].reshape(-1).copy(), [d[0], len(k)], 8).to(BF).cpu()
-        if CUDA:
-            self.O = self.O.pin_memory()
+
+        def rows():  # 出力の表 (Q8_0) から、使う単語の行だけ
+            for i in range(0, d[1], 16384):
+                n = min(16384, d[1] - i)
+                k = keep[(keep >= i) & (keep < i + n)] - i
+                yield T8.raw("output.weight", i * rb, n * rb).reshape(n, rb)[k]
+        assert (np.diff(keep) > 0).all()
+        self.no = len(keep)
+        self.o = disk("output", rows)
+
+    def O(self, idx=None):
+        """出力の表を GPU に広げる。idx があれば、その行だけ"""
+        b = self.o.reshape(self.no, -1)
+        n = self.no if idx is None else len(idx)
+        w = torch.empty((n, E), dtype=BF, device=DEV)
+        for i in range(0, n, 8192):
+            c = torch.from_numpy(np.array(b[i:i + 8192] if idx is None else b[idx[i:i + 8192]])).to(DEV).view(-1, E // 32, 34)
+            w[i:i + 8192] = (c[:, :, 2:].contiguous().view(torch.int8).float() * c[:, :, :2].contiguous().view(torch.float16).float()).view(-1, E).to(BF)
+        return w
 
     def w(self, l, names, ch, P):
         return {n: ch.get((l, n), self.m[l, n]).get(P[l].get("d_" + n) if P else None) for n in names}
@@ -530,7 +573,7 @@ class Tail:
 
     def score(self, X, T, first, P):
         """文章ごとの、元のモデルとのずれと一致"""
-        O = self.O.to(DEV)
+        O = self.O()
         on = self.on * torch.exp(P["on"]["on"]) if P else self.on
         r = []
         for i in range(len(X)):
@@ -600,7 +643,7 @@ def retune(tail, T8, S, tr):
                     X[i:i + 4] = fn(X[i:i + 4].to(DEV).float(), g, w).to(BF).to(X.device)
                 del w
                 free()
-    return {m: {(l, x): Mat(np.fromfile(OUT / m / f"blk.{l}.{x}.weight", np.uint8), *A.t[f"blk.{l}.{x}.weight"][:2]) for l, x in todo} for m in MIX}
+    return {m: {(l, x): Mat("", OUT / m / f"blk.{l}.{x}.weight", *A.t[f"blk.{l}.{x}.weight"][:2]) for l, x in todo} for m in MIX}
 
 
 def graft(tail, layers):
@@ -610,7 +653,7 @@ def graft(tail, layers):
         for x in ("ffn_gate", "ffn_up"):
             nm = f"blk.{l}.{x}.weight"
             if g.size(nm) > tail.A.size(nm):
-                ch[l, x] = Mat(g.raw(nm), *g.t[nm][:2])
+                ch[l, x] = Mat("iq3-" + nm, g.raw(nm), *g.t[nm][:2])
                 add += g.size(nm) - tail.A.size(nm)
     return ch, add / 2**20
 
@@ -669,7 +712,7 @@ def train(tag, tail, ch, fine, S, T, first, tr, ch_docs, vs):
     Xc = S[ch_docs].to(DEV)
     for ep in range(ep0, EPOCHS):
         t0, ls = time.time(), []
-        Os = tail.O[vs].to(DEV)
+        Os = tail.O(vs)
         order = np.random.default_rng(100 + ep).permutation(tr)
         for b0 in range(0, len(order) - bs + 1, bs):
             idx = order[b0:b0 + bs]
@@ -780,14 +823,14 @@ def main():
         kp = np.full(1 << 18, -1, np.int64); kp[keep] = np.arange(len(keep))
         c = kp[np.unique(ids[tr])]
         c = [c[c >= 0]]
-        O = tail.O.to(DEV)
+        O = tail.O()
         for i in tr:
             c.append(np.unique(lin(rms(T[i, ::3].to(DEV)) * tail.on, O).topk(16, -1)[1].cpu().numpy()))
         del O
         c = np.unique(np.concatenate(c))
         rest = np.setdiff1d(np.arange(len(keep)), c)
         np.save(f, np.sort(np.concatenate([c, np.random.default_rng(5).choice(rest, max(0, min(len(rest), 40000 - len(c))), replace=False)])))
-    vs = torch.from_numpy(np.load(f))
+    vs = np.load(f)
     a = dict(tail=tail, S=S, T=T, first=first, tr=tr, ch_docs=cd, vs=vs)
     P = train("倍率の学習", ch={}, fine=False, **a); test("倍率の学習", {}, P)
     if IQ3.exists():
@@ -803,8 +846,13 @@ def main():
     ch = pick(tail, sets, S, T, first, cd); test("選び直し 1組ずつ選ぶ", ch, None)
     P = train("1組ずつ選ぶ＋倍率の学習", ch=ch, fine=False, **a); test("1組ずつ選ぶ＋倍率の学習", ch, P)
     P = train("1組ずつ選ぶ＋細かい倍率の学習", ch=ch, fine=True, **a); test("1組ずつ選ぶ＋細かい倍率の学習", ch, P)
+    f = ROOT / "loop" / "after-fix.json"  # うまく終わったときだけ、試作モデルの組み立てと測定の指示を置く
+    if f.exists():
+        for n, j in json.loads(f.read_text(encoding="utf-8")).items():
+            if not any((ROOT / "loop" / f"{k}-{n}.json").exists() for k in ("next", "job", "result")):
+                (ROOT / "loop" / f"next-{n}.json").write_text(json.dumps(j, ensure_ascii=False), encoding="utf-8")
     say(f"全部終わりました (合計 {(time.time() - t_all) / 60:.0f}分)。Claude に「おわった」と伝えてください。")
-    say("このあと、最初の3bit版との比較 (約1時間) が自動で始まります。やめるときは、この画面を閉じてください。")
+    say("このあと、一番良かった直し方で試作モデルを作って測り、最初の3bit版とも比べます (合わせて約1時間半、自動)。やめるときは、この画面を閉じてください。")
 
 
 if __name__ == "__main__":
