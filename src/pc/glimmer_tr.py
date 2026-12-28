@@ -6,6 +6,7 @@ MODES = {"why": "glimmer_why",     # どこの圧縮が答えを悪くしてい�
          "make": "glimmer_make",   # 重みを自作の形式で圧縮し直して、新しいモデルを作る
          "eval": "glimmer_eval",   # モデルのファイルの賢さを測る
          "sens": "glimmer_sens",   # 重み1枚ごとの、答えへの効き方を調べる
+         "watch": "glimmer_watch",  # 測定中のGPUの様子を記録する
          "learn": "glimmer_learn"}  # 最後の答えを見ながら、倍率を学習する
 
 if __name__ == "__main__":
