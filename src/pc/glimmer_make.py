@@ -1,0 +1,260 @@
+#!/usr/bin/env python3
+"""FFN の IQ2_XXS の重みを、同じ容量の自作の形式 (トレリス) に圧縮し直して、新しいモデルを作る。注意の重みは変えない。
+1. 文章を流しながら、1層ずつ順番に圧縮する。前の層までの新しい重みを通った入力に合わせる
+2. 最後の答えのずれを、元のモデルと比べる (glimmer_why.py が残した、元のモデルの最後の状態を使う)
+3. 新しいモデルのファイルを組み立てる (V110 の写し + 新しい重み)
+途中で止めても、次に起動すると続きから始まる。"""
+import shutil
+from glimmer_core import *
+
+NAME = env("TR_NAME", "V130")
+DIR = OUT / NAME
+CUBIN = Path(env("TR_CUBIN", str(ROOT / "loop" / "tr3-enc.cubin")))
+RES = ROOT / "loop" / "make-result.json"
+GAMMA = float(env("TR_GAMMA", "0.5"))  # 大きな成分への偏りをどのくらい残すか
+ITERS, SWEEPS = int(env("TR_ITERS", "2")), int(env("TR_SWEEPS", "1"))  # SWEEPS: 全部の列を決めたあと、決め直す回数
+END = int(env("V2_END", str(LAYERS)))
+MAG = [7, 13, 27, 36, 52, 65, 85, 127]  # 8段の大きさ (tr3-mag.h と同じ)
+UNIT = 127 / 2.131999969482422
+LEV = torch.tensor([-v for v in reversed(MAG)] + MAG, dtype=torch.float32, device=DEV)
+BIT = torch.arange(32, device=DEV)
+COL = 4 * (2 * (BIT & 3) + (BIT >> 4)) + ((BIT >> 2) & 3)  # j ビット目に入れる列
+
+
+class Encoder:
+    """enc3.cu を動かす。GPU では nvcuda.dll から直接、作業場では同じ答えになる CPU 版 (enc3.so)"""
+
+    def __init__(self):
+        self.L = (LEV / UNIT).contiguous()
+        if not CUDA:
+            self.lib = ctypes.CDLL(os.environ["TR_EMU"])
+            self.lib.setcode(0x48, 0x11, 0xc0, 0x41)
+            return
+        torch.zeros(1, device=DEV)
+        self.cu = ctypes.WinDLL("nvcuda.dll") if os.name == "nt" else ctypes.CDLL("libcuda.so.1")
+        self.mod, self.fn = ctypes.c_void_p(), ctypes.c_void_p()
+        self.img = CUBIN.read_bytes() + b"\0"
+        self.ok(self.cu.cuModuleLoadData(ctypes.byref(self.mod), self.img))
+        self.ok(self.cu.cuModuleGetFunction(ctypes.byref(self.fn), self.mod, b"enc3"))
+
+    @staticmethod
+    def ok(e):
+        if e:
+            raise RuntimeError(f"CUDA のエラー {e}")
+
+    def run(self, W, Fb, M, D, sc, own, Er):
+        R = len(W)
+        if not CUDA:
+            p = [ctypes.c_void_p(t.data_ptr()) for t in (W, Fb, M, D, self.L, sc, own, Er)]
+            self.lib.enc_block3(p[0], p[1], ctypes.c_int64(R), *p[2:], ITERS, 2)
+            return
+        t = torch.empty((2, R, 256), device=DEV), torch.empty((R, 256), dtype=torch.uint8, device=DEV)
+        a = [ctypes.c_void_p(x.data_ptr()) for x in (W, Fb, M, D, self.L, sc, own, Er, t[0][0], t[0][1], t[1])] + [ctypes.c_int(ITERS)]
+        v = (ctypes.c_void_p * len(a))(*[ctypes.cast(ctypes.byref(x), ctypes.c_void_p) for x in a])
+        self.ok(self.cu.cuLaunchKernel(self.fn, R // 256, 1, 1, 256, 1, 1, 0, None, v, None))
+
+
+class Fac:
+    """H = M D M^T (M は対角1の上三角)。前の列の誤差を、後ろの列で打ち消す順番。逆順の下三角 L のまま持つ"""
+
+    def __init__(self, Hr):  # Hr は [逆順の H]。使い終わったらすぐに手放す (19968列だと1枚1.6GB)。見直しに使うときだけ残す
+        L, info = torch.linalg.cholesky_ex(Hr[0])
+        self.Hr = Hr[0] if SWEEPS and len(L) <= E else None
+        Hr.clear()
+        if int(info):
+            raise RuntimeError("分解できませんでした")
+        d = L.diagonal().clone()
+        L /= d
+        self.L, self.D, self.C = L, (d ** 2).flip(0).contiguous(), len(d)
+
+    def col(self, a):
+        C = self.C
+        return (self.L[C - a:, C - a - 256:C - a].flip(0, 1).contiguous() if a else None), self.L[C - a - 256:C - a, C - a - 256:C - a].flip(0, 1).contiguous(), self.D[a:a + 256].contiguous()
+
+
+def ridge(H, a, lam):  # 対角を少し足す。H は書きかえる
+    d = H.diagonal().clone()
+    H *= 1 - a
+    H.diagonal().copy_(d + lam * d.mean())
+    return H
+
+
+def power(H, g):  # 大きな成分への偏りをならす。返り値は逆順
+    ev, V = torch.linalg.eigh(H)
+    k = (ev / ev.mean()).clamp_min(1e-6) ** g
+    H = (V * k) @ V.T
+    return ridge(H, .02, .02).flip(0, 1).contiguous()
+
+
+def encode(enc, w, fc):
+    """w: 行×列 (float32)。返り値: 入れ物 (行×バイト)"""
+    R, C = w.shape
+    assert R % 256 == 0 and C % 256 == 0 and fc.C == C
+    Er = torch.empty((R, C), device=DEV)
+    own = torch.empty((C // 256, R, 256), dtype=torch.uint8, device=DEV)
+    sc = torch.zeros((C // 256, R), device=DEV)
+    for b in range(C // 256):
+        a = b * 256
+        M1, Mb, Db = fc.col(a)
+        Fb = (Er[:, :a] @ M1).contiguous() if a else torch.zeros((R, 256), device=DEV)
+        W, e = w[:, a:a + 256].contiguous(), torch.empty((R, 256), device=DEV)
+        enc.run(W, Fb, Mb, Db, sc[b], own[b], e)
+        Er[:, a:a + 256] = e
+        if CUDA and b % 8 == 7:
+            torch.cuda.synchronize()
+    if fc.Hr is not None:
+        H = fc.Hr.flip(0, 1)
+        for _ in range(SWEEPS):
+            for b in range(C // 256):
+                s_ = slice(b * 256, b * 256 + 256)
+                Hb = H[s_, s_].contiguous()
+                L = torch.linalg.cholesky(Hb.flip(0, 1)); d = L.diagonal().clone()
+                M, D = (L / d).flip(0, 1).contiguous(), (d ** 2).flip(0).contiguous()
+                old = Er[:, s_].contiguous()
+                g = Er @ H[:, s_] - old @ Hb  # ほかの列の誤差が、この256列に与える影響
+                Fb = (torch.linalg.solve_triangular(M.T, g.T, upper=False).T / D).contiguous()
+                W, e, o, s = w[:, s_].contiguous(), torch.empty((R, 256), device=DEV), torch.empty((R, 256), dtype=torch.uint8, device=DEV), torch.zeros(R, device=DEV)
+                enc.run(W, Fb, M, D, s, o, e)
+                J = lambda x: (((x @ Hb) * x).sum(1) + 2 * (x * g).sum(1)).view(-1, 256).sum(1)
+                better = (J(e) < J(old)).repeat_interleave(256)  # 256行のまとまりごとに、良くなったときだけ
+                Er[:, s_] = torch.where(better[:, None], e, old)
+                own[b] = torch.where(better[:, None], o, own[b]); sc[b] = torch.where(better, s, sc[b])
+    del Er
+    return pack(own, sc / UNIT)
+
+
+def pack(own, sc):  # 1行 = [倍率 (16bitの小数) × B] + [32個ごとに A, B (32bitずつ)]
+    B, R, _ = own.shape
+    o = torch.empty((R, B * 66), dtype=torch.uint8, device=DEV)
+    o[:, :2 * B] = sc.T.contiguous().to(torch.float16).view(torch.uint8).view(R, 2 * B)
+    for i in range(0, R, 1024):
+        v = own[:, i:i + 1024].transpose(0, 1).reshape(-1, 8 * B, 32)[:, :, COL].long()
+        w = torch.stack((((v & 1) << BIT).sum(-1), ((v >> 1) << BIT).sum(-1)), -1)
+        o[i:i + 1024, 2 * B:] = torch.where(w >= 1 << 31, w - (1 << 32), w).to(torch.int32).view(len(v), -1).contiguous().view(torch.uint8)
+    return o
+
+
+def dense(b, dtype=BF):  # 入れ物 → 重み。GPU の計算 (tr3.cuh) と同じ読み方
+    R, B = b.shape[0], b.shape[1] // 66
+    o = torch.empty((R, B * 256), dtype=dtype, device=DEV)
+    inv = torch.argsort(COL)
+    for i in range(0, R, 1024):  # 256行ごとに独立しているので、1024行ずつでよい
+        v = b[i:i + 1024].to(DEV); n = len(v)
+        w = v[:, 2 * B:].contiguous().view(torch.int32).view(n, 8 * B, 2, 1)
+        x = ((w >> BIT.to(torch.int32)) & 1).to(torch.uint8)[..., inv]
+        A, Q = x[:, :, 0].reshape(n // 256, 256, -1), x[:, :, 1].reshape(n // 256, 256, -1)
+        up = lambda y, k: F.pad(y, (0, 0, k, 0))[:, :256]  # k 行前
+        a1, a3, a4, b2, b4 = up(A, 1), up(A, 3), up(A, 4), up(Q, 2), up(Q, 4)
+        lv = ((Q ^ a1 ^ a4) << 3) | ((A ^ a4 ^ b4) << 2) | ((a1 ^ a3) << 1) | (b2 ^ a4)
+        d = v[:, :2 * B].contiguous().view(torch.float16).view(n, B, 1).float()
+        o[i:i + 1024] = (LEV[lv.long()].view(n, B, 256) * d).view(n, -1).to(dtype)
+    return o
+
+
+def main():
+    begin()
+    DIR.mkdir(exist_ok=True)
+    enc, A, T8 = Encoder(), Gguf(OLD), Gguf(Q8)
+    z = np.load(DATA)
+    keep = z["keep"]
+    if int(env("V2_TEST", "0")):
+        cal, val, ev = Docs(z, "cal", pick=np.arange(4)), Docs(z, "val", pick=np.array([0, 9])), Docs(z, "ev", pick=np.array([0, 1, 20, 21]))
+    else:
+        cal, val, ev = Docs(z, "cal"), Docs(z, "val"), Docs(z, "ev")
+    todo = [n for n, (d, t, _) in A.t.items() if t == 16 and ".ffn_" in n]
+    say(f"圧縮し直す重み {len(todo)}枚、合わせて {sum(A.size(n) for n in todo) / 2**30:.2f}GB (容量は変わりません)。文章 {len(cal.n)}本")
+    f = DIR / "state.pt"
+    if f.exists():
+        st = torch.load(f)
+        l0, XC, XV, XE, info = st["l"], st["c"], st["v"], st["e"], st["info"]
+    else:
+        pos = np.full(1 << 18, -1, np.int64); pos[keep] = np.arange(len(keep))
+        small = A.t["token_embd.weight"][0][1] == len(keep)
+        uni = np.unique(np.concatenate([d.ids.ravel() for d in (cal, val, ev)]))
+        eq = table([((A, pos[i]) if pos[i] >= 0 else (T8, i)) if small else (A, i) for i in uni], uni)
+        l0, XC, XV, XE, info = 0, cal.embed(eq), val.embed(eq), ev.embed(eq), {}
+    t_all = time.time()
+    for l in range(l0, END):
+        t0 = time.time()
+        n_ = lambda x: f"blk.{l}.{x}.weight"
+        g = norms(A, l)
+        w = {x: A.w(n_(x)).to(BF) for x in AT}
+        for S in (XC, XV, XE):
+            for k in range(len(S)):
+                S[k] = att(S[k].to(DEV).float(), g, w).to(BF).to("cpu")
+        del w; free()
+        w = {x: A.w(n_(x)).to(BF) for x in FF}
+        yf = lambda D, S, k: (rms(S[k].to(DEV)) * g["ffn_norm"])[D.use(k)]  # 使う単語だけ (単語 × 6656)
+
+        def redo(xs, C, get):
+            xs = [x for x in xs if n_(x) in todo]
+            if not xs:
+                return
+            fc = None
+            if any(not (DIR / n_(x)).exists() for x in xs):
+                H, n = torch.zeros((C, C), device=DEV), 0
+                for k in range(len(XC)):
+                    y = get(cal, XC, k).float()
+                    if C > E:
+                        y = y.flip(1)  # 大きいものは、はじめから逆順で作る
+                    H.addmm_(y.T, y); n += len(y)
+                H /= n
+                H = [ridge(H, .1, .2) if C > E else power(H, GAMMA)]
+                fc = Fac(H); free()
+            ty = torch.cat([get(ev, XE, k)[::5].float() for k in range(len(XE))])
+            for x in xs:
+                w8 = T8.w(n_(x))
+                r = ty @ w8.T; s = float((r ** 2).sum())
+                e0 = float(((ty @ w[x].float().T - r) ** 2).sum()) / s
+                p = DIR / n_(x)
+                if not p.exists():
+                    b = encode(enc, w8, fc)
+                    with open(str(p) + ".part", "wb") as o:
+                        o.write(memoryview(b.cpu().numpy()).cast("B"))
+                    os.replace(str(p) + ".part", p)
+                    del b
+                q = dense(torch.from_numpy(np.fromfile(p, np.uint8)).view(A.t[n_(x)][0][1], -1))
+                info[n_(x)] = (round(e0, 5), round(float(((ty @ q.float().T - r) ** 2).sum()) / s, 5))
+                w[x] = q
+                del w8, r, q
+                free()
+
+        redo(("ffn_gate", "ffn_up"), E, yf)
+        redo(("ffn_down",), NF, lambda D, S, k: mid(yf(D, S, k), w))
+        for S in (XC, XV, XE):
+            for k in range(len(S)):
+                S[k] = ffn(S[k].to(DEV).float(), g, w).to(BF).to("cpu")
+        del w; free()
+        m = [f"{x[4:]} {info[n_(x)][0]:.4f}→{info[n_(x)][1]:.4f}" for x in FF if n_(x) in info]
+        say(f"{l + 1}/{LAYERS}層 ({time.time() - t0:.0f}秒、あと約{(time.time() - t_all) / (l + 1 - l0) * (END - l - 1) / 60:.0f}分、{vram()})  " + "  ".join(m))
+        if l % 4 == 3 or l == END - 1:
+            save(dict(l=l + 1, c=XC, v=XV, e=XE, info=info), f)
+    if END < LAYERS:
+        return
+    T = torch.load(OUT / "teacher.pt")
+    pos = np.full(1 << 18, -1, np.int64); pos[keep] = np.arange(len(keep))
+    O, on = head(T8, keep), A.w("output_norm.weight")
+    rv, re_ = score(val, XV, T["val"], on, O, pos=pos), score(ev, XE, T["ev"], on, O, pos=pos)
+    del O; free()
+    R = {"名前": NAME, "選ぶ用": rv.tolist(), "文章ごと": re_.tolist(), "日本語か": ev.ja.tolist(), "誤差": info}
+    put(RES, json.dumps(R, ensure_ascii=False, indent=1))
+    b = ROOT / "loop" / "why-result.json"
+    if b.exists():
+        say(f"最速版 (V110)      {show(np.array(json.loads(b.read_text(encoding='utf-8'))['最速版 (V110)']), ev.ja)}")
+    say(f"自作の形式 {NAME}  {show(re_, ev.ja)}")
+    o = G / f"Muse-Glimmer-1.5-30B-TR-{NAME}.gguf"
+    if not o.exists():
+        say("新しいモデルを書き出しています (約8GB)")
+        p = Path(str(o) + ".part")
+        shutil.copyfile(OLD, p)
+        with open(p, "r+b") as h:
+            for n in todo:
+                b_ = (DIR / n).read_bytes()
+                assert len(b_) == A.size(n), n
+                h.seek(A.base + A.t[n][2]); h.write(b_)
+        os.replace(p, o)
+    say(f"できました: {o.name}")
+
+
+if __name__ == "__main__":
+    main()

@@ -7,11 +7,12 @@ APIは使わない。モデルや補助ファイルなどの大きなものは�
 
 | | 会話 | コード修正 | 日本語の一致率 ※ |
 |---|---|---|---|
-| `Glimmer-fast.bat`（最速版、V110） | 10.6 tok/s | 21.9 tok/s | 77.7% |
-| `Glimmer-20.bat`（20 tok/s版、V110＋自作DLL） | 19.8〜20.1 tok/s | 46〜48 tok/s | 75.6% |
+| `Glimmer-fast.bat`（最速版、V110） | 10.6 tok/s | 21.9 tok/s | 82.7% |
+| `Glimmer-20.bat`（20 tok/s版、V110＋自作DLL） | 19.8〜20.1 tok/s | 46〜48 tok/s | 81.1% |
 
-※ 元のモデル（Q8_0）と「次の単語」が同じになる割合。文章13本（英語・コードは13本で 78.5% → 77.1%）。
+※ 元のモデル（Q8_0）と「次の単語」が同じになる割合。文章16本（英語・コードは19本で 91.8% → 91.0%）。
 
+- **正しい計算での測り直し: [docs/correct-eval.md](docs/correct-eval.md)**（12/28より前の「一致率」は間違い）
 - 結果のくわしい表と、うまくいかなかったこと: [docs/results.md](docs/results.md)
 - しくみ: [docs/how-it-works.md](docs/how-it-works.md)
 - まだ速くできるかの試算: [docs/speed-ideas.md](docs/speed-ideas.md)
