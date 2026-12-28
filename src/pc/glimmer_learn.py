@@ -1,0 +1,283 @@
+#!/usr/bin/env python3
+"""最後の答えを見ながら、倍率だけを学習する。重みの中身 (どの段を選んだか) と容量・速さは変わらない。
+学習するもの: 12〜51層の、256個ごとの倍率・行ごとの倍率・正規化の倍率。
+新しい文章を TR_CHUNK 本ずつ、(1) 元のモデルに読ませる (2) 学習する (3) 選ぶ用の文章で確かめる、をくり返す。
+途中で止めても、次に起動すると続きから始まる。最後に、一番良かった倍率で新しいモデルを書き出す。"""
+import shutil
+from concurrent.futures import ThreadPoolExecutor
+from glimmer_core import *
+from glimmer_eval import find
+from glimmer_make import dense
+
+BASE, NAME = env("TR_BASE", "V130"), env("TR_NAME", "V131")
+DIR = OUT / NAME
+RES = ROOT / "loop" / "learn-result.json"
+TRAIN = Path(env("TR_TRAIN", str(ROOT / "loop" / "glimmer-train2.npz")))
+L0 = int(env("TR_L0", "12"))  # この層から後ろを学習する
+CHUNK, ROUNDS = int(env("TR_CHUNK", "120")), int(env("TR_ROUNDS", "8"))
+LR, BS = float(env("TR_LR", "2e-3")), 4
+F16 = {10: 80, 11: 108}  # 256個のまとまりの中の、倍率 (16bitの小数) の場所。ほかの形式は先頭
+nm = lambda l, x: f"blk.{l}.{x}.weight"
+
+
+class Mat:
+    """1つの重み。自作の形式と IQ2_XXS はそのまま、ほかの形式は 8bit＋16個ごとの倍率に直してファイルに置き、使うときだけ GPU に広げる"""
+
+    def __init__(self, A, name):
+        self.d, self.t, _ = A.t[name]
+        self.tr = self.t == 16 and ".ffn_" in name and "-TR-" in str(A.path)
+        f = OUT / "cache" / (BASE + "-" + name)
+        if not f.exists():
+            f.parent.mkdir(exist_ok=True)
+            with open(str(f) + ".part", "wb") as o:
+                if self.t == 16:
+                    o.write(memoryview(A.raw(name)))
+                else:
+                    w = A.w(name).float().view(self.d[1], -1, 16)
+                    a = w.abs().amax(-1).clamp_min(1e-30) / 127
+                    o.write(memoryview((w / a[..., None]).round().to(torch.int8).cpu().numpy()).cast("B")); o.write(memoryview(a.cpu().numpy()).cast("B"))
+            os.replace(str(f) + ".part", f)
+        self.b = np.memmap(f, np.uint8, "r")
+
+    def get(self, sd):
+        C, R = self.d[:2]
+        if self.t == 16:
+            b = np.array(self.b)
+            w = dense(torch.from_numpy(b).view(R, -1)) if self.tr else decode(b, [C, R], 16)
+        else:
+            n = R * C
+            w = torch.from_numpy(np.array(self.b[:n]).view(np.int8)).to(DEV).to(BF).view(R, -1, 16)
+            w = w * torch.from_numpy(np.array(self.b[n:]).view(np.float32)).to(DEV).view(R, -1, 1).to(BF)
+        w = w.view(R, C // 256, 256)
+        w *= torch.exp(sd).to(BF)[..., None]
+        return w.view(R, C)
+
+
+class LinD(torch.autograd.Function):
+    """掛け算。後ろ向きのときに、256個ごとの倍率の傾きも出す"""
+
+    @staticmethod
+    def forward(ctx, x, w, sd):
+        ctx.x, ctx.w = x.detach().to(BF), w
+        return F.linear(ctx.x, w).float()
+
+    @staticmethod
+    def backward(ctx, g):
+        w, x, gb = ctx.w, ctx.x.reshape(-1, ctx.x.shape[-1]), g.reshape(-1, g.shape[-1])
+        s = gb.abs().amax().clamp_min(1e-30)  # 小さすぎる数が消えないように大きさをそろえる
+        gb = (gb / s).to(BF)
+        gx = (gb @ w).float().view(ctx.x.shape) * s
+        gd = torch.empty((w.shape[0], w.shape[1] // 256), device=w.device)
+        for i in range(0, len(w), 4096):
+            gd[i:i + 4096] = ((gb[:, i:i + 4096].T @ x) * w[i:i + 4096]).view(-1, w.shape[1] // 256, 256).float().sum(-1)
+        return gx, None, gd * s
+
+
+def layer(kind, x, g, w, p):
+    N = lambda n: g[n] * torch.exp(p[n])
+    M = lambda n, y: LinD.apply(y, w[n], p["d_" + n]) * torch.exp(p["s_" + n])
+    if kind == "ffn":
+        y = rms(x) * N("ffn_norm")
+        return x + rms(M("ffn_down", F.silu(M("ffn_gate", y)) * M("ffn_up", y)), 1e-8) * N("post_ffw_norm")
+    B, T = x.shape[:2]
+    X = rms(x) * N("attn_norm")
+    R = rope if g["rope"] else (lambda v: v)
+    q = R(rms(M("attn_q", X).view(B, T, 32, 128).transpose(1, 2)) * N("attn_q_norm"))
+    k = R(rms(M("attn_k", X).view(B, T, 2, 128).transpose(1, 2)) * N("attn_k_norm"))
+    v = M("attn_v", X).view(B, T, 2, 128).transpose(1, 2)
+    o = F.scaled_dot_product_attention(q, k.repeat_interleave(16, 1), v.repeat_interleave(16, 1), is_causal=True)
+    return x + rms(M("attn_output", o.transpose(1, 2).reshape(B, T, 4096) * torch.sigmoid(M("attn_gate", X))), 1e-8) * N("post_attention_norm")
+
+
+PARTS = (("att", AT, NORM[:4]), ("ffn", FF, NORM[4:]))
+
+
+def main():
+    begin()
+    DIR.mkdir(exist_ok=True)
+    p_ = find(BASE)
+    A, T8 = Gguf(p_), Gguf(Q8)
+    z, zt = np.load(DATA), np.load(TRAIN)
+    keep = z["keep"]
+    pos = np.full(1 << 18, -1, np.int64); pos[keep] = np.arange(len(keep))
+    small = A.t["token_embd.weight"][0][1] == len(keep)
+    tiny = int(env("V2_TEST", "0")) > 0
+    val, ev = Docs(z, "val", pick=np.array([0, 9]) if tiny else None), Docs(z, "ev", pick=np.array([0, 20]) if tiny else None)
+    O, on = None, A.w("output_norm.weight")
+    G_ = {l: norms(A, l) for l in range(L0, LAYERS)}
+    say(f"{BASE} の倍率を学習します ({L0}〜{LAYERS - 1}層、{CHUNK}本 × {ROUNDS}回)。はじめに重みを読みやすい形にします")
+    W = {(l, x): Mat(A, nm(l, x)) for l in range(L0, LAYERS) for x in AT + FF}
+    zero = lambda *s: torch.zeros(s, device=DEV)
+    P = {l: {**{n: zero(*G_[l][n].shape) for n in NORM}, **{"s_" + x: zero(W[l, x].d[1]) for x in AT + FF}, **{"d_" + x: zero(W[l, x].d[1], W[l, x].d[0] // 256) for x in AT + FF}} for l in range(L0, LAYERS)}
+    P["on"] = {"on": zero(E)}
+    m1, m2 = ({l: {n: torch.zeros_like(v) for n, v in q.items()} for l, q in P.items()} for _ in range(2))
+    f = DIR / "state.pt"
+    st = dict(round=0, step=0, best=None, hist=[])
+    if f.exists():
+        ck = torch.load(f, map_location=DEV)
+        P, m1, m2, st = ck["P"], ck["m1"], ck["m2"], ck["st"]
+    total = ROUNDS * (CHUNK // BS)
+
+    def front(D, name):  # 元のモデルは最後まで、学習するモデルは L0 の手前まで流す
+        h = OUT / f"{name}.pt"
+        if h.exists():
+            return torch.load(h)
+        uni = np.unique(D.ids)
+        T = D.embed(table([(T8, i) for i in uni], uni))
+        X = D.embed(table([((A, pos[i]) if pos[i] >= 0 else (T8, i)) if small else (A, i) for i in uni], uni))
+        with ThreadPoolExecutor(1) as ex:
+            read = lambda l: {x: T8.raw(nm(l, x)) for x in AT + FF}
+            nxt, t0 = ex.submit(read, 0), time.time()
+            for l in range(LAYERS):
+                raw = nxt.result(); nxt = ex.submit(read, l + 1) if l + 1 < LAYERS else None
+                g = norms(A, l)
+                for names, fn in ((AT, att), (FF, ffn)):
+                    for S, get in ((T, lambda x: decode(raw.pop(x), *T8.t[nm(l, x)][:2]).to(BF)), (X, lambda x: A.w(nm(l, x)).to(BF))):
+                        if S is X and l >= L0:
+                            continue
+                        w = {x: get(x) for x in names}
+                        for k in range(len(S)):
+                            S[k] = fn(S[k].to(DEV).float(), g, w).to(BF).to("cpu")
+                        del w; free()
+                if l % 13 == 12:
+                    print(f"    元のモデルに読ませています {l + 1}/{LAYERS}層 {time.time() - t0:.0f}秒", flush=True)
+        save((T, X), h)
+        return T, X
+
+    def check(D, T, X):
+        X = [x.to(DEV) for x in X]
+        for l in range(L0, LAYERS):
+            for kind, names, _ in PARTS:
+                w = {x: W[l, x].get(P[l]["d_" + x]) for x in names}
+                for k in range(len(X)):
+                    X[k] = layer(kind, X[k].float(), G_[l], w, P[l]).to(BF)
+                del w
+        free()
+        return score(D, X, T, on, O, new=on * torch.exp(P["on"]["on"]), pos=pos)
+
+    vs, es = front(val, f"{BASE}-val"), front(ev, f"{BASE}-ev")
+    O = head(T8, keep)
+    if st["best"] is None:
+        r = check(val, *vs)
+        st["best"] = float(r[:, 0].mean()); st["hist"] = [st["best"]]
+        e = check(ev, *es)
+        say(f"学習の前  選ぶ用のずれ {st['best']:.4f}  採点用 {show(e, ev.ja)}")
+        st["前"] = e.tolist()
+    while st["round"] < ROUNDS:
+        r0, t0 = st["round"], time.time()
+        s = np.arange(r0 * CHUNK, min((r0 + 1) * CHUNK, len(zt["tr_n"])))
+        if len(s) < BS:
+            break
+        D = Docs(zt, "tr", BS, s)
+        del O; O = None; free()
+        T, X = front(D, f"{BASE}-tr{r0}")
+        O = head(T8, keep)
+        t1, ls = time.time(), []
+        order = np.random.default_rng(100 + r0).permutation(len(D.b))
+        for i_, k in enumerate(order):
+            if r0 * (CHUNK // BS) + i_ < st["step"]:
+                continue
+            idx, L = D.b[k]
+            x, H = X[k].to(DEV).float(), []
+            for l in range(L0, LAYERS):
+                for kind, names, _ in PARTS:
+                    w = {n: W[l, n].get(P[l]["d_" + n]) for n in names}
+                    H.append(x.to(BF).cpu()); x = layer(kind, x, G_[l], w, P[l])
+                    del w
+            pt = torch.arange(L, device=DEV)[None]
+            mk = (pt >= torch.as_tensor(D.p[idx], device=DEV)[:, None] - 1) & (pt < torch.as_tensor(D.n[idx], device=DEV)[:, None] - 1)
+            xs, ts, n = x[mk], T[k].to(DEV)[mk], int(mk.sum())
+            gz, go, lo = [], zero(E), 0.
+            for i in range(0, n, 256):
+                with torch.enable_grad():
+                    u, o = xs[i:i + 256].detach().requires_grad_(), P["on"]["on"].detach().requires_grad_()
+                    t = logp(lin(rms(ts[i:i + 256]) * on, O)).detach()
+                    q = logp(lin(rms(u) * (on * torch.exp(o)), O))
+                    loss = (t.exp() * (t - q)).sum() / n
+                    a, b = torch.autograd.grad(loss, (u, o))
+                gz.append(a); go += b; lo += float(loss.detach())
+            gx = torch.zeros_like(x); gx[mk] = torch.cat(gz)
+            g_ = {"on": {"on": go}}
+            del x, xs, ts, gz
+            for l in reversed(range(L0, LAYERS)):
+                g_[l] = {}
+                for kind, names, own in reversed(PARTS):
+                    w = {n_: W[l, n_].get(P[l]["d_" + n_]) for n_ in names}
+                    ks = list(own) + ["s_" + n_ for n_ in names] + ["d_" + n_ for n_ in names]
+                    with torch.enable_grad():
+                        x1 = H.pop().to(DEV).float().requires_grad_()
+                        p = {k_: P[l][k_].detach().requires_grad_() for k_ in ks}
+                        y = layer(kind, x1, G_[l], w, p)
+                    a = torch.autograd.grad(y, [x1] + [p[k_] for k_ in ks], gx)
+                    gx = a[0]; g_[l].update(zip(ks, a[1:]))
+                    del w, y, a, x1, p
+            st["step"] += 1
+            c = st["step"]
+            lr = LR * min(1, c / 5) * (.1 + .9 * .5 * (1 + np.cos(np.pi * min(1, c / total))))
+            for l in P:  # Adam
+                for n_, v in P[l].items():
+                    g = g_[l][n_]
+                    m1[l][n_].mul_(.9).add_(g, alpha=.1); m2[l][n_].mul_(.99).addcmul_(g, g, value=.01)
+                    v -= lr * (m1[l][n_] / (1 - .9 ** c)) / ((m2[l][n_] / (1 - .99 ** c)).sqrt() + 1e-12)
+            ls.append(lo)
+            del g_, gx
+            if i_ % 5 == 4 or i_ == 0:
+                say(f"  {r0 + 1}/{ROUNDS}回目 {i_ + 1}/{len(order)}  学習中のずれ {np.mean(ls[-5:]):.4f}  (1歩 {(time.time() - t1) / len(ls):.0f}秒、{vram()})")
+                save(dict(P=P, m1=m1, m2=m2, st=st), f)
+        st["round"] += 1
+        r = float(check(val, *vs)[:, 0].mean())
+        st["hist"].append(r)
+        if r < st["best"]:
+            st["best"] = r; save(P, DIR / "best.pt")
+        say(f"{r0 + 1}/{ROUNDS}回目おわり  選ぶ用のずれ {r:.4f} (はじめ {st['hist'][0]:.4f}、{100 * (r / st['hist'][0] - 1):+.1f}%)  {(time.time() - t0) / 60:.0f}分")
+        save(dict(P=P, m1=m1, m2=m2, st=st), f)
+        try:
+            (OUT / f"{BASE}-tr{r0}.pt").unlink()
+        except OSError:
+            pass
+        del T, X, D
+    if not (DIR / "best.pt").exists():
+        say("良くならなかったので、モデルは作りません。"); return
+    P = torch.load(DIR / "best.pt", map_location=DEV)
+    e = check(ev, *es)
+    say(f"学習の前  採点用 {show(np.array(st['前']), ev.ja)}")
+    say(f"学習の後  採点用 {show(e, ev.ja)}")
+    put(RES, json.dumps({"名前": NAME, "選ぶ用": st["hist"], "前": st["前"], "後": e.tolist(), "日本語か": ev.ja.tolist()}, ensure_ascii=False))
+    o = G / f"Muse-Glimmer-1.5-30B-TR-{NAME}.gguf"
+    say("新しいモデルを書き出しています (約8GB)")
+    t = Path(str(o) + ".part")
+    shutil.copyfile(p_, t)
+    with open(t, "r+b") as h:
+        def put_(name, b):
+            h.seek(A.base + A.t[name][2]); h.write(memoryview(np.ascontiguousarray(b)).cast("B"))
+        put_("output_norm.weight", (on * torch.exp(P["on"]["on"])).cpu().numpy())
+        for l in range(L0, LAYERS):
+            for n in NORM:
+                put_(nm(l, n), (G_[l][n] * torch.exp(P[l][n])).cpu().numpy())
+            for x in AT + FF:
+                (C, R), ty = A.t[nm(l, x)][0][:2], A.t[nm(l, x)][1]
+                k = torch.exp(P[l]["d_" + x] + P[l]["s_" + x][:, None]).cpu().numpy()
+                b = A.raw(nm(l, x)).reshape(R, -1)
+                if W[l, x].tr:
+                    v = b[:, :2 * (C // 256)].copy().view(np.float16)
+                    b[:, :2 * (C // 256)] = (v * k).astype(np.float16).view(np.uint8).reshape(R, -1)
+                elif ty == 29:  # IQ1_M の倍率は、4つの16bitの上の4bitずつに分かれている
+                    q = b.reshape(R, C // 256, 56)[:, :, 48:].copy().view(np.uint16)
+                    d = (q[..., 0] >> 12) | ((q[..., 1] >> 8) & 0x00f0) | ((q[..., 2] >> 4) & 0x0f00) | (q[..., 3] & 0xf000)
+                    d = (d.copy().view(np.float16) * k).astype(np.float16).view(np.uint16)
+                    for i in range(4):
+                        q[..., i] = (q[..., i] & 0x0fff) | (((d >> 4 * i) & 15) << 12)
+                    b = b.reshape(R, C // 256, 56); b[:, :, 48:] = q.view(np.uint8)
+                else:
+                    by, a = TYPES[ty][2], F16.get(ty, 0)
+                    b = b.reshape(R, C // 256, by)
+                    m = 4 if ty == 10 else 2
+                    v = b[:, :, a:a + m].copy().view(np.float16)
+                    b[:, :, a:a + m] = (v * k[..., None]).astype(np.float16).view(np.uint8).reshape(R, C // 256, m)
+                put_(nm(l, x), b)
+    os.replace(t, o)
+    say(f"できました: {o.name}")
+
+
+if __name__ == "__main__":
+    main()
