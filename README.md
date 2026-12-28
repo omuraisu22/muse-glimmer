@@ -16,6 +16,8 @@ APIは使わない。モデルや補助ファイルなどの大きなものは�
 - しくみ: [docs/how-it-works.md](docs/how-it-works.md)
 - まだ速くできるかの試算: [docs/speed-ideas.md](docs/speed-ideas.md)
 - V120 が悪くなった理由: [docs/v120-analysis.md](docs/v120-analysis.md)
+- 直し方くらべの順位: [docs/fix-ranking.md](docs/fix-ranking.md)
+- 自作の圧縮の形式（トレリス）: [docs/trellis.md](docs/trellis.md)
 - 次にやること: [docs/next.md](docs/next.md)
 
 ## 中身
@@ -25,5 +27,6 @@ APIは使わない。モデルや補助ファイルなどの大きなものは�
 | `src/dll/` | llama.cpp b13565 に足した自作の計算（`muse_ffn.c` が本体）。`mk.sh` で Windows 用の `ggml-cpu-alderlake.dll` を作る |
 | `src/make/` | 補助ファイル（`muse-ffn.bin`、`.cols`）を作るプログラムと校正 |
 | `src/pc/` | PCで使う起動用 bat と測定用プログラム |
+| `src/gpu/` | 自作の形式の GPU 用の計算・圧縮と、`cudart64_12.dll` の代わりの DLL |
 | `research/` | 作業場での実験に使ったスクリプト（作業場のパスが入ったまま。記録用） |
 | `results/` | 測定の生データ。`speed.json`＝速さ、`questions.json`＝質問への答え全部、`*.log`＝賢さの計算 |

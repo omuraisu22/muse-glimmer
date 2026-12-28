@@ -1,0 +1,51 @@
+--- /home/claude/nv/tr/org/src/mmq-load-tiles.cuh	2026-12-28 16:57:28.395005601 +0900
++++ /home/claude/tr3/src/mmq-load-tiles.cuh	2026-12-28 17:12:56.843657951 +0900
+@@ -1290,38 +1290,25 @@
+             i = min(i, i_max);
+         }
+ 
+-        const block_iq2_xxs * bxi = (const block_iq2_xxs *) x + kbx0 + i*stride;
+-
+-        const int q2 = get_int_b2(bxi->qs, 2*kqsx+0);
+-        const uint8_t * aux8 = (const uint8_t *) &q2;
+-        const uint32_t aux32 = get_int_b2(bxi->qs, 2*kqsx+1);
++        const int row = kbx0/stride + i; // このまとまりの行
++        const int kb  = kbx0%stride;
++        float d;
++        const tr3_nib q = tr3_read(x, row, stride, 8*kb + kqsx, &d);
+ 
+ #pragma unroll
+-        for (int l = 0; l < QR2_XXS; ++l) {
+-            const uint2 grid_pos = ((const uint2*)iq2xxs_grid)[aux8[l]];
+-            const uint32_t signs = unpack_ksigns(aux32 >> (7 * l));
+-
+-            const int signs0 = __vcmpne4(signs & 0x08040201, 0);
+-            const int grid0 = __vsub4(grid_pos.x ^ signs0, signs0);
+-
+-            const int signs1 = __vcmpne4(signs & 0x80402010, 0);
+-            const int grid1 = __vsub4(grid_pos.y ^ signs1, signs1);
+-
++        for (int l = 0; l < 8; ++l) {
++            const int grid = (int) tr3_val(q.n[l/2] >> (16*(l & 1)));
+ #if defined(AMD_MFMA_AVAILABLE) || defined(TURING_MMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE)
+-            x_qs[i*sram_stride + 8*kqsx + (2*l + 0)] = grid0;
+-            x_qs[i*sram_stride + 8*kqsx + (2*l + 1)] = grid1;
++            x_qs[i*sram_stride + 8*kqsx + l] = grid;
+ #else
+-            x_qs[i*(2*MMQ_TILE_NE_K + 1) + 8*kqsx + (2*l + 0)] = grid0;
+-            x_qs[i*(2*MMQ_TILE_NE_K + 1) + 8*kqsx + (2*l + 1)] = grid1;
++            x_qs[i*(2*MMQ_TILE_NE_K + 1) + 8*kqsx + l] = grid;
+ #endif // defined(AMD_MFMA_AVAILABLE) || defined(TURING_MMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE)
+         }
+ 
+-        const int ls = aux32 >> 27 | 1; // (scale * 2 + 1)
+-        const float d = bxi->d;
+ #if defined(AMD_MFMA_AVAILABLE) || defined(TURING_MMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE)
+-        x_df[i*sram_stride             + kqsx] = d * ls / 8; // (d * scale + d / 2) / 4
++        x_df[i*sram_stride             + kqsx] = d;
+ #else
+-        x_df[i*(MMQ_TILE_NE_K/4) + i/4 + kqsx] = d * ls / 8; // (d * scale + d / 2) / 4
++        x_df[i*(MMQ_TILE_NE_K/4) + i/4 + kqsx] = d;
+ #endif // defined(AMD_MFMA_AVAILABLE) || defined(TURING_MMA_AVAILABLE)  || defined(AMD_WMMA_AVAILABLE)
+     }
+ }

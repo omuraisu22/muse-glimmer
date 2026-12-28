@@ -4,12 +4,14 @@ V120 の失敗 (重み1つずつの誤差は減ったのに、答えは悪くな
 試すのは 41〜51層だけ。良かった直し方は、あとで全部の層に広げる。
 読むだけ: V110 (最速版のモデル) と D: の Q8_0、llama-20 の補助ファイル。書くのは glimmer/fix/ と loop/fix-result.json だけ。
 途中で止めても、終わったぶんは残り、次に起動すると続きから始まる。
+全画面のゲームが始まったら終了番号4で終わり (GPU のメモリを空ける)、glimmer-fix.bat がゲームの終わりを待って、続きから始める。
 """
 import ctypes, json, os, shutil, struct, sys, time
 from pathlib import Path
 import numpy as np
 import torch
 import torch.nn.functional as F
+import glimmer_rest as rest
 
 ROOT = Path(os.environ.get("RETUNE_ROOT", r"C:\MuseWorkspace"))
 G = ROOT / "glimmer"
@@ -320,6 +322,17 @@ class Sparse:
         a = F.silu(g) * lin(y * z["xin"], z["u"])
         o = lin((a - z["mean"]) * (g >= z["gt"]), z["dT"])
         return (o + (y @ z["P"].T) @ z["M"] + z["con"]) * z["out"]
+
+
+def put(f, text):  # 途中で止められても、こわれたファイルが残らないように書く
+    t = Path(str(f) + ".part")
+    t.write_text(text, encoding="utf-8")
+    os.replace(t, f)
+
+
+def leave(why):  # 見張りから呼ばれる。ファイルはどれも書き終えてから置きかえるので、いつ終わってもよい
+    say("\n止める指示が来たので、終わります。" if why == "stop" else f"\nゲーム ({why}) が始まったので、いったん終わって GPU を空けます。")
+    os._exit(3 if why == "stop" else 4)
 
 
 def say(*a, **k):  # 画面と記録の両方に書く
@@ -678,7 +691,7 @@ def pick(tail, sets, S, T, first, ch_docs):
                     m = min(r, key=r.get)
                     plan[tag] = m if r[m] < best else ""
                     best = min(best, r[m])
-                    f.write_text(json.dumps(plan, ensure_ascii=False), encoding="utf-8")
+                    put(f, json.dumps(plan, ensure_ascii=False))
                     say(f"  {l}層 {'FFN' if half else '注意'}: {plan[tag] or 'もとのまま'}  ずれ {best:.4f}")
                 if plan[tag]:
                     ch.update({k: sets[plan[tag]][k] for k in keys})
@@ -771,6 +784,8 @@ def train(tag, tail, ch, fine, S, T, first, tr, ch_docs, vs):
 
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
+    rest.clear()
+    rest.watch(leave)
     if CUDA:
         ctypes.windll.kernel32.SetThreadExecutionState(0x80000001)  # この画面が動いている間だけ、スリープさせない
         for _ in range(4):
@@ -813,7 +828,7 @@ def main():
             r = tail.score(tail.run(S[np.concatenate([cd, te])].to(DEV), ch, P), T[np.concatenate([cd, te])], first[np.concatenate([cd, te])], P)
             c, r = r[:len(cd)], r[len(cd):]
             R[tag] = {"選ぶ用": float(c[:, 0].mean()), "日本語": [float(r[jp, 0].mean()), 100 * float(r[jp, 1].mean())], "英語・コード": [float(r[~jp, 0].mean()), 100 * float(r[~jp, 1].mean())], "文章ごと": r.tolist(), "分": round((time.time() - t_all) / 60, 1)}
-            RES.write_text(json.dumps(R, ensure_ascii=False, indent=1), encoding="utf-8")
+            put(RES, json.dumps(R, ensure_ascii=False, indent=1))
         if len(R) > 1:
             show()
     test("今の20 tok/s版", {}, None)
@@ -828,8 +843,9 @@ def main():
             c.append(np.unique(lin(rms(T[i, ::3].to(DEV)) * tail.on, O).topk(16, -1)[1].cpu().numpy()))
         del O
         c = np.unique(np.concatenate(c))
-        rest = np.setdiff1d(np.arange(len(keep)), c)
-        np.save(f, np.sort(np.concatenate([c, np.random.default_rng(5).choice(rest, max(0, min(len(rest), 40000 - len(c))), replace=False)])))
+        more = np.setdiff1d(np.arange(len(keep)), c)
+        np.save(OUT / "vocab-part.npy", np.sort(np.concatenate([c, np.random.default_rng(5).choice(more, max(0, min(len(more), 40000 - len(c))), replace=False)])))
+        os.replace(OUT / "vocab-part.npy", f)
     vs = np.load(f)
     a = dict(tail=tail, S=S, T=T, first=first, tr=tr, ch_docs=cd, vs=vs)
     P = train("倍率の学習", ch={}, fine=False, **a); test("倍率の学習", {}, P)

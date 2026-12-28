@@ -99,6 +99,10 @@ def post(base, prompt, n):
         return json.load(r)["timings"]
 
 
+WAIT = 300  # 起動を待つ秒数
+RUN = []  # いま動かしている llama-server
+
+
 def trial(c, log):
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -108,8 +112,9 @@ def trial(c, log):
         lf.write(f"\n===== {json.dumps(c)}\n")
         lf.flush()
         p = subprocess.Popen(command(c, port), stdout=lf, stderr=lf)
+        RUN[:] = [p]
         try:
-            end = time.time() + 300
+            end = time.time() + WAIT
             while True:
                 if p.poll() is not None or time.time() > end:
                     return None

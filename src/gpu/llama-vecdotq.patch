@@ -1,0 +1,36 @@
+--- /home/claude/nv/tr/org/src/vecdotq.cuh	2026-12-28 16:57:28.445396400 +0900
++++ /home/claude/tr3/src/vecdotq.cuh	2026-12-28 17:12:56.843033581 +0900
+@@ -2,6 +2,8 @@
+ 
+ #include "common-float.cuh"
+ #include "common-math.cuh"
++#include "tr3-mag.h"
++#include "tr3.cuh"
+ 
+ #include <cstdint>
+ 
+@@ -1631,3 +1633,24 @@
+     return ((scales[(ksc%2) + (ksc!=0)] >> (4 * (ksc & (ksc/2)))) & 0x0F0F0F0F) | // lower 4 bits
+            ((scales[ksc/2]              >> (2 * (ksc % 2)))       & 0x30303030);  // upper 2 bits
+ }
++
++// 自作の形式 (tr3.cuh) の、32個ぶんの掛け算と合計。row は行の番号
++static __device__ __forceinline__ float vec_dot_tr3_q8_1(
++    const void * __restrict__ vbq, const block_q8_1 * __restrict__ bq8_1, const int row, const int kbx, const int iqs, const int bpr) {
++    const int sub = iqs/2;
++    float d;
++    const tr3_nib q = tr3_read(vbq, row, bpr, 8*kbx + sub, &d);
++    int sp = 0;
++    int sn = 0;
++#pragma unroll
++    for (int k = 0; k < 4; ++k) {
++        const uint32_t v  = q.n[k];
++        const int      u0 = get_int_b4(bq8_1[sub].qs, 2*k + 0);
++        const int      u1 = get_int_b4(bq8_1[sub].qs, 2*k + 1);
++        sp = ggml_cuda_dp4a(tr3_pos(v),       u0, sp);
++        sn = ggml_cuda_dp4a(tr3_neg(v),       u0, sn);
++        sp = ggml_cuda_dp4a(tr3_pos(v >> 16), u1, sp);
++        sn = ggml_cuda_dp4a(tr3_neg(v >> 16), u1, sn);
++    }
++    return d * __low2float(bq8_1[sub].ds) * (sp - sn);
++}
