@@ -20,6 +20,7 @@ APIは使わない。モデルや補助ファイルなどの大きなものは�
 - 直し方くらべの順位: [docs/fix-ranking.md](docs/fix-ranking.md)
 - 自作の圧縮の形式（トレリス）: [docs/trellis.md](docs/trellis.md)
 - 会話の長さを伸ばす: [docs/context.md](docs/context.md)
+- 他の人の自作の形式: [docs/other-formats.md](docs/other-formats.md)
 - 次にやること: [docs/next.md](docs/next.md)
 - ネット検索: `src/pc/glimmer_web.py`（MCP。Exa の無料の入口、だめなら日本語 Wikipedia）。`llama-server` に `--mcp-servers-config` で渡す（PCでは `Glimmer-search.bat`）
 - 記憶: `src/pc/glimmer_memory.py`（MCP。覚えたことをPCの `glimmer/memory.txt` に書く。外には送らない）
