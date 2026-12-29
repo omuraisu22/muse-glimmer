@@ -110,12 +110,12 @@ def main():
     zero = lambda *s: torch.zeros(s, device=DEV)
     P = {l: {**{n: zero(*G_[l][n].shape) for n in NORM}, **{"s_" + x: zero(W[l, x].d[1]) for x in AT + FF}, **{"d_" + x: zero(W[l, x].d[1], W[l, x].d[0] // 256) for x in AT + FF}} for l in range(L0, LAYERS)}
     P["on"] = {"on": zero(E)}
-    m1, m2 = ({l: {n: torch.zeros_like(v) for n, v in q.items()} for l, q in P.items()} for _ in range(2))
+    m1, m2 = ({l: {n: torch.zeros(v.shape) for n, v in q.items()} for l, q in P.items()} for _ in range(2))  # GPUメモリを空けるため、CPU に置く
     f = DIR / "state.pt"
     st = dict(round=0, step=0, best=None, hist=[])
     if f.exists():
-        ck = torch.load(f, map_location=DEV)
-        P, m1, m2, st = ck["P"], ck["m1"], ck["m2"], ck["st"]
+        ck = torch.load(f, map_location="cpu")
+        P, m1, m2, st = {l: {n: v.to(DEV) for n, v in q.items()} for l, q in ck["P"].items()}, ck["m1"], ck["m2"], ck["st"]
     total = ROUNDS * (CHUNK // BS)
 
     def front(D, name):  # 元のモデルは最後まで、学習するモデルは L0 の手前まで流す
@@ -153,10 +153,13 @@ def main():
                     X[k] = layer(kind, X[k].float(), G_[l], w, P[l]).to(BF)
                 del w
         free()
-        return score(D, X, T, on, O, new=on * torch.exp(P["on"]["on"]), pos=pos)
+        o = O.to(DEV)
+        r = score(D, X, T, on, o, new=on * torch.exp(P["on"]["on"]), pos=pos)
+        del o; free()
+        return r
 
     vs, es = front(val, f"{BASE}-val"), front(ev, f"{BASE}-ev")
-    O = head(T8, keep)
+    O = head(T8, keep).cpu(); free()
     if st["best"] is None:
         r = check(val, *vs)
         st["best"] = float(r[:, 0].mean()); st["hist"] = [st["best"]]
@@ -169,9 +172,8 @@ def main():
         if len(s) < BS:
             break
         D = Docs(zt, "tr", BS, s)
-        del O; O = None; free()
         T, X = front(D, f"{BASE}-tr{r0}")
-        O = head(T8, keep)
+        free()
         t1, ls = time.time(), []
         order = np.random.default_rng(100 + r0).permutation(len(D.b))
         for i_, k in enumerate(order):
@@ -187,18 +189,19 @@ def main():
             pt = torch.arange(L, device=DEV)[None]
             mk = (pt >= torch.as_tensor(D.p[idx], device=DEV)[:, None] - 1) & (pt < torch.as_tensor(D.n[idx], device=DEV)[:, None] - 1)
             xs, ts, n = x[mk], T[k].to(DEV)[mk], int(mk.sum())
-            gz, go, lo = [], zero(E), 0.
+            gz, go, lo, Og = [], zero(E), 0., O.to(DEV)
             for i in range(0, n, 256):
                 with torch.enable_grad():
                     u, o = xs[i:i + 256].detach().requires_grad_(), P["on"]["on"].detach().requires_grad_()
-                    t = logp(lin(rms(ts[i:i + 256]) * on, O)).detach()
-                    q = logp(lin(rms(u) * (on * torch.exp(o)), O))
+                    t = logp(lin(rms(ts[i:i + 256]) * on, Og)).detach()
+                    q = logp(lin(rms(u) * (on * torch.exp(o)), Og))
                     loss = (t.exp() * (t - q)).sum() / n
                     a, b = torch.autograd.grad(loss, (u, o))
                 gz.append(a); go += b; lo += float(loss.detach())
             gx = torch.zeros_like(x); gx[mk] = torch.cat(gz)
-            g_ = {"on": {"on": go}}
-            del x, xs, ts, gz
+            g_ = {"on": {"on": go.cpu()}}
+            del x, xs, ts, gz, u, o, t, q, loss, a, b, Og
+            free()
             for l in reversed(range(L0, LAYERS)):
                 g_[l] = {}
                 for kind, names, own in reversed(PARTS):
@@ -209,7 +212,7 @@ def main():
                         p = {k_: P[l][k_].detach().requires_grad_() for k_ in ks}
                         y = layer(kind, x1, G_[l], w, p)
                     a = torch.autograd.grad(y, [x1] + [p[k_] for k_ in ks], gx)
-                    gx = a[0]; g_[l].update(zip(ks, a[1:]))
+                    gx = a[0]; g_[l].update(zip(ks, (v.cpu() for v in a[1:])))
                     del w, y, a, x1, p
             st["step"] += 1
             c = st["step"]
@@ -218,8 +221,10 @@ def main():
                 for n_, v in P[l].items():
                     g = g_[l][n_]
                     m1[l][n_].mul_(.9).add_(g, alpha=.1); m2[l][n_].mul_(.99).addcmul_(g, g, value=.01)
-                    v -= lr * (m1[l][n_] / (1 - .9 ** c)) / ((m2[l][n_] / (1 - .99 ** c)).sqrt() + 1e-12)
+                    v -= (lr * (m1[l][n_] / (1 - .9 ** c)) / ((m2[l][n_] / (1 - .99 ** c)).sqrt() + 1e-12)).to(DEV)
             ls.append(lo)
+            if len(ls) == 1 and CUDA:
+                torch.cuda.reset_peak_memory_stats()
             del g_, gx
             if i_ % 5 == 4 or i_ == 0:
                 say(f"  {r0 + 1}/{ROUNDS}回目 {i_ + 1}/{len(order)}  学習中のずれ {np.mean(ls[-5:]):.4f}  (1歩 {(time.time() - t1) / len(ls):.0f}秒、{vram()})")
