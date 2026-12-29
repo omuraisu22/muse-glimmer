@@ -84,6 +84,9 @@ def setup_tr(cpu, cuda):  # 自作の形式を GPU で計算するフォルダ (
         if f.is_file() and not f.name.startswith("ggml-cpu-") and f.name != "cudart64_12.dll":
             link(f, TR / f.name)
     link(gk.OFFICIAL / "cudart64_12.dll", TR / "cudart64_12r.dll")
+    p = LOOP / "llama-common-phrases.dll"  # 外れにくい先読み。入れ忘れると、外れる下書きが増えて約1割遅くなる
+    if p.exists():
+        swap(p, TR / "llama-common.dll")
     swap(safe(cpu), TR / "ggml-cpu-alderlake.dll")
     swap(safe(cuda), TR / "cudart64_12.dll")
 
