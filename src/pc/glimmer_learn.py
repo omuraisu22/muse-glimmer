@@ -15,7 +15,8 @@ RES = ROOT / "loop" / "learn-result.json"
 TRAIN = Path(env("TR_TRAIN", str(ROOT / "loop" / "glimmer-train2.npz")))
 L0 = int(env("TR_L0", "12"))  # この層から後ろを学習する
 CHUNK, ROUNDS = int(env("TR_CHUNK", "120")), int(env("TR_ROUNDS", "8"))
-LR, BS = float(env("TR_LR", "2e-3")), 4
+LR, BS = float(env("TR_LR", "5e-4")), 4
+EVERY = int(env("TR_EVERY", "10"))  # 何歩ごとに、選ぶ用の文章で確かめるか
 F16 = {10: 80, 11: 108}  # 256個のまとまりの中の、倍率 (16bitの小数) の場所。ほかの形式は先頭
 nm = lambda l, x: f"blk.{l}.{x}.weight"
 
@@ -112,7 +113,7 @@ def main():
     P["on"] = {"on": zero(E)}
     m1, m2 = ({l: {n: torch.zeros(v.shape) for n, v in q.items()} for l, q in P.items()} for _ in range(2))  # GPUメモリを空けるため、CPU に置く
     f = DIR / "state.pt"
-    st = dict(round=0, step=0, best=None, hist=[])
+    st = dict(round=0, step=0, adam=0, scale=1., best=None, hist=[])
     if f.exists():
         ck = torch.load(f, map_location="cpu")
         P, m1, m2, st = {l: {n: v.to(DEV) for n, v in q.items()} for l, q in ck["P"].items()}, ck["m1"], ck["m2"], ck["st"]
@@ -166,6 +167,23 @@ def main():
         e = check(ev, *es)
         say(f"学習の前  選ぶ用のずれ {st['best']:.4f}  採点用 {show(e, ev.ja)}")
         st["前"] = e.tolist()
+    def look():  # 選ぶ用の文章で確かめる。悪くなっていたら、一番良かったところに戻して、歩幅を小さくする
+        free()
+        r = float(check(val, *vs)[:, 0].mean())
+        st["hist"].append(r)
+        note = ""
+        if r < st["best"]:
+            st["best"] = r; save(P, DIR / "best.pt"); note = "  → 一番良い"
+        elif r > st["best"] * 1.01:
+            b = torch.load(DIR / "best.pt", map_location=DEV) if (DIR / "best.pt").exists() else None
+            for l in P:
+                for n in P[l]:
+                    P[l][n].copy_(b[l][n]) if b else P[l][n].zero_()
+                    m1[l][n].zero_(); m2[l][n].zero_()
+            st["scale"] *= .4; st["adam"] = 0
+            note = f"  → 悪くなったので、一番良かったところに戻して、歩幅を {LR * st['scale']:.1e} にします"
+        say(f"  {st['step']}歩  選ぶ用のずれ {r:.4f} (はじめ {st['hist'][0]:.4f}、{100 * (r / st['hist'][0] - 1):+.1f}%){note}")
+
     while st["round"] < ROUNDS:
         r0, t0 = st["round"], time.time()
         s = np.arange(r0 * CHUNK, min((r0 + 1) * CHUNK, len(zt["tr_n"])))
@@ -216,25 +234,29 @@ def main():
                     del w, y, a, x1, p
             st["step"] += 1
             c = st["step"]
-            lr = LR * min(1, c / 5) * (.1 + .9 * .5 * (1 + np.cos(np.pi * min(1, c / total))))
+            st["adam"] += 1
+            ad = st["adam"]  # 学習の記録を消してからの歩数
+            lr = LR * st["scale"] * min(1, ad / 5) * (.1 + .9 * .5 * (1 + np.cos(np.pi * min(1, c / total))))
             for l in P:  # Adam
                 for n_, v in P[l].items():
                     g = g_[l][n_]
                     m1[l][n_].mul_(.9).add_(g, alpha=.1); m2[l][n_].mul_(.99).addcmul_(g, g, value=.01)
-                    v -= (lr * (m1[l][n_] / (1 - .9 ** c)) / ((m2[l][n_] / (1 - .99 ** c)).sqrt() + 1e-12)).to(DEV)
+                    q = (m2[l][n_] / (1 - .99 ** ad)).sqrt()
+                    v -= (lr * (m1[l][n_] / (1 - .9 ** ad)) / (q + q.mean() + 1e-20)).to(DEV)  # 答えにほとんど効かないものは、あまり動かさない
             ls.append(lo)
             if len(ls) == 1 and CUDA:
                 torch.cuda.reset_peak_memory_stats()
             del g_, gx
+            if c % EVERY == 0:
+                look()
+                save(dict(P=P, m1=m1, m2=m2, st=st), f)
             if i_ % 5 == 4 or i_ == 0:
                 say(f"  {r0 + 1}/{ROUNDS}回目 {i_ + 1}/{len(order)}  学習中のずれ {np.mean(ls[-5:]):.4f}  (1歩 {(time.time() - t1) / len(ls):.0f}秒、{vram()})")
                 save(dict(P=P, m1=m1, m2=m2, st=st), f)
         st["round"] += 1
-        r = float(check(val, *vs)[:, 0].mean())
-        st["hist"].append(r)
-        if r < st["best"]:
-            st["best"] = r; save(P, DIR / "best.pt")
-        say(f"{r0 + 1}/{ROUNDS}回目おわり  選ぶ用のずれ {r:.4f} (はじめ {st['hist'][0]:.4f}、{100 * (r / st['hist'][0] - 1):+.1f}%)  {(time.time() - t0) / 60:.0f}分")
+        if st["step"] % EVERY:
+            look()
+        say(f"{r0 + 1}/{ROUNDS}回目おわり ({(time.time() - t0) / 60:.0f}分)")
         save(dict(P=P, m1=m1, m2=m2, st=st), f)
         try:
             (OUT / f"{BASE}-tr{r0}.pt").unlink()
