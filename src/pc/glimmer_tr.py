@@ -8,6 +8,7 @@ MODES = {"why": "glimmer_why",     # どこの圧縮が答えを悪くしてい�
          "sens": "glimmer_sens",   # 重み1枚ごとの、答えへの効き方を調べる
          "watch": "glimmer_watch",  # 測定中のGPUの様子を記録する
          "est": "glimmer_est",     # 部品しぼりの、残りの見積もりを作り直す
+         "grad": "glimmer_grad",   # 重みの行と単語が、最後の答えにどれだけ効くかを集める
          "learn": "glimmer_learn"}  # 最後の答えを見ながら、倍率を学習する
 
 if __name__ == "__main__":
