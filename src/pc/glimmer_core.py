@@ -12,7 +12,7 @@ import glimmer_rest as rest
 env = os.environ.get
 ROOT = Path(env("RETUNE_ROOT", r"C:\MuseWorkspace"))
 G = ROOT / "glimmer"
-OLD = Path(env("RETUNE_OLD", str(G / "Muse-Glimmer-1.5-30B-MIX-V110.gguf")))
+OLD = Path(env("RETUNE_OLD", str(Path(r"D:\MuseWorkspace\glimmer-old\to-hdd-1229\glimmer\Muse-Glimmer-1.5-30B-MIX-V110.gguf"))))
 Q8 = Path(env("RETUNE_Q8", r"D:\MuseWorkspace\glimmer-src\Muse-Glimmer-1.5-30B-Q8_0.gguf"))
 DLL = env("RETUNE_DLL", str(G / "llama-fast" / "ggml-base.dll"))
 DATA = Path(env("RETUNE_DATA", str(ROOT / "loop" / "glimmer-data2.npz")))

@@ -8,3 +8,7 @@
 6. **会話の長さを伸ばす**（16K → 32K、できれば64K）。くわしくは [context.md](context.md)。測定の指示は `loop/next-157a〜157d.json`
 
 **採用しないもの:** 小さな下書き係（DFlash2 309MiB）。1回に約2語しか進まず、会話 14.4 tok/s に下がった
+
+## モデルの置き場所（2026-12-29、Cドライブの空きを作るため）
+- C:（`C:\MuseWorkspace\glimmer`）：V130 だけ
+- HDD（`D:\MuseWorkspace\glimmer-old\to-hdd-1229\glimmer`）：V110、V132、UMIX110（Glimmer-smart 用）。起動用の bat と測定の道具は、ここを読むように変えた。学習の記録（V132 の `best.pt`、作業ファイル）も同じ場所の `v2`
