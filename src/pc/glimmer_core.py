@@ -259,7 +259,7 @@ class Sparse:
     """20tok/s版の計算: ゲートが大きい部品だけ正確に計算し、残りは見積もりで足す"""
 
     def __init__(self, path, est=None):  # est: 作り直した見積もり (glimmer_est.py の est-*.pt)
-        self.m = np.memmap(path, np.uint8, "r")
+        self.path, self.m = path, np.memmap(path, np.uint8, "r")
         self.est = torch.load(est, map_location="cpu") if est else None
         h = self.m[:4096].tobytes()
         assert h[:8] == b"MUSEFFN3", path
@@ -268,7 +268,19 @@ class Sparse:
         if self.est:
             self.l = {l: v for l, v in self.l.items() if l in self.est}
 
-    def load(self, l):
+    def rows(self, l):  # up と down の行 (大きいので、別のスレッドから先に読めるように分けてある)
+        R, p = self.l[l]
+        K = self.K
+        nf = 4 * E + 6 * NF + 16 + R + K * (NF + E + R)
+        b = np.empty(NF * E, np.uint8)
+        with open(self.path, "rb", buffering=0) as f:
+            f.seek(p + (nf * 4 + (K + 1) * R * E + 4095) // 4096 * 4096 + NF * E // 8)
+            m, g = memoryview(b), 0
+            while g < len(b):
+                g += f.readinto(m[g:g + (32 << 20)])
+        return b
+
+    def load(self, l, rows=None):
         R, p = self.l[l]
         K = self.K
         nf = 4 * E + 6 * NF + 16 + R + K * (NF + E + R)
@@ -284,11 +296,11 @@ class Sparse:
         z["mean"], z["con"], ms = t(NF), t(E), t(R)
         q = torch.from_numpy(np.frombuffer(self.m[p + nf * 4:p + nf * 4 + 2 * R * E].tobytes(), np.int8).copy()).to(DEV).view(2, R, E).float()
         z["P"], z["M"] = q[0] * ps[:, None], q[1] * ms[:, None]
-        r0 = p + (nf * 4 + (K + 1) * R * E + 4095) // 4096 * 4096 + NF * E // 8
+        rows = torch.from_numpy(self.rows(l) if rows is None else rows)
         z["u"], z["d"] = torch.empty((NF, E), dtype=BF, device=DEV), torch.empty((NF, E), dtype=BF, device=DEV)
         for i in range(0, NF, 2048):
             j = min(NF, i + 2048)
-            b = torch.from_numpy(np.frombuffer(self.m[r0 + i * E:r0 + j * E].tobytes(), np.uint8).copy()).to(DEV).view(j - i, 2, E // 64, 32)
+            b = rows[i * E:j * E].to(DEV).view(j - i, 2, E // 64, 32)
             b = (torch.cat((b & 15, b >> 4), 3).view(j - i, 2, E).float() - 8)
             z["u"][i:j] = (b[:, 0] * z["tu"][i:j, None]).to(BF); z["d"][i:j] = (b[:, 1] * z["td"][i:j, None]).to(BF)
         k = float(z["thr"][0]) / z["sc"].clamp_min(1e-12)

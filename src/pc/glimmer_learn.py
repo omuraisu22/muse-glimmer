@@ -25,34 +25,71 @@ F16 = {10: 80, 11: 108}  # 256個のまとまりの中の、倍率 (16bitの小�
 nm = lambda l, x: f"blk.{l}.{x}.weight"
 
 
+def unpack(b, R, t):
+    """q2_K と q3_K を GPU で戻す (動かさない重み用。8bit に直すより読む量が 1/3 で済む)"""
+    sh = torch.arange(0, 8, 2, device=DEV, dtype=torch.uint8)[None, None, :, None]
+    c = b.view(-1, TYPES[t][2])
+    o = torch.empty((len(c), 256), dtype=BF, device=DEV)
+    for i in range(0, len(c), 1 << 17):
+        v = c[i:i + (1 << 17)].to(DEV)
+        n = len(v)
+        f = lambda a: v[:, a:a + 2].contiguous().view(torch.float16).float()
+        if t == 10:
+            sc, q = v[:, :16], ((v[:, 16:80].reshape(n, 2, 1, 32) >> sh) & 3).reshape(n, 16, 16)
+            w = (f(80) * (sc & 15))[..., None] * q - (f(82) * (sc >> 4))[..., None]
+        else:
+            q = ((v[:, 32:96].reshape(n, 2, 1, 32) >> sh) & 3).reshape(n, 256).float()
+            m = ((v[:, None, :32] >> torch.arange(8, device=DEV, dtype=torch.uint8)[None, :, None]) & 1).reshape(n, 256)
+            a = v[:, 96:108].int()
+            sc = torch.cat((a[:, :8] & 15, a[:, :8] >> 4), 1) | (((a[:, 8:12].repeat(1, 4) >> (2 * (torch.arange(16, device=DEV) // 4))) & 3) << 4)
+            w = (q - 4 * (1 - m.float())).view(n, 16, 16) * (f(108) * (sc - 32))[..., None]
+        o[i:i + (1 << 17)] = w.reshape(n, 256).to(BF)
+    return o.view(R, -1)
+
+
+AHEAD, POOL = {}, ThreadPoolExecutor(2)  # 次に使う重みを、GPU が計算している間に読んでおく
+
+
 class Mat:
     """1つの重み。自作の形式と IQ2_XXS はそのまま、ほかの形式は 8bit＋16個ごとの倍率に直してファイルに置き、使うときだけ GPU に広げる"""
 
-    def __init__(self, A, name):
+    def __init__(self, A, name, fixed=False):
         self.d, self.t, _ = A.t[name]
+        self.fixed = fixed and self.t in (10, 11)
         self.tr = self.t == 16 and ".ffn_" in name and "-TR-" in str(A.path)
-        f = OUT / "cache" / (BASE + "-" + name)
+        f = OUT / "cache" / (BASE + ("-raw-" if self.fixed else "-") + name)
         if not f.exists():
             f.parent.mkdir(exist_ok=True)
             with open(str(f) + ".part", "wb") as o:
-                if self.t == 16:
+                if self.t == 16 or self.fixed:
                     o.write(memoryview(A.raw(name)))
                 else:
                     w = A.w(name).float().view(self.d[1], -1, 16)
                     a = w.abs().amax(-1).clamp_min(1e-30) / 127
                     o.write(memoryview((w / a[..., None]).round().to(torch.int8).cpu().numpy()).cast("B")); o.write(memoryview(a.cpu().numpy()).cast("B"))
             os.replace(str(f) + ".part", f)
-        self.b = np.memmap(f, np.uint8, "r")
+        self.f, self.n = f, f.stat().st_size
+
+    def read(self):
+        b = np.empty(self.n, np.uint8)
+        with open(self.f, "rb", buffering=0) as h:
+            m, g = memoryview(b), 0
+            while g < self.n:
+                g += h.readinto(m[g:g + (32 << 20)])
+        return b
 
     def get(self, sd):
         C, R = self.d[:2]
+        b = AHEAD.pop(self, None)
+        b = b.result() if b else self.read()
+        if self.fixed:
+            return unpack(torch.from_numpy(b), R, self.t)
         if self.t == 16:
-            b = np.array(self.b)
             w = dense(torch.from_numpy(b).view(R, -1)) if self.tr else decode(b, [C, R], 16)
         else:
             n = R * C
-            w = torch.from_numpy(np.array(self.b[:n]).view(np.int8)).to(DEV).to(BF).view(R, -1, 16)
-            w = w * torch.from_numpy(np.array(self.b[n:]).view(np.float32)).to(DEV).view(R, -1, 1).to(BF)
+            w = torch.from_numpy(b[:n].view(np.int8)).to(DEV).to(BF).view(R, -1, 16)
+            w = w * torch.from_numpy(b[n:].view(np.float32)).to(DEV).view(R, -1, 1).to(BF)
         if sd is None:
             return w.view(R, C)
         w = w.view(R, C // 256, 256)
@@ -144,10 +181,28 @@ def main():
     O, on = None, A.w("output_norm.weight")
     G_ = {l: norms(A, l) for l in range(L0, LAYERS)}
     say(f"{BASE} の倍率を学習します ({L0}〜{LAYERS - 1}層、{CHUNK}本 × {ROUNDS}回)。はじめに重みを読みやすい形にします")
-    W = {(l, x): Mat(A, nm(l, x)) for l in range(L0, LAYERS) for x in AT + FF}
+    W = {(l, x): Mat(A, nm(l, x), bool(EST) and l < KEEP and x in FF) for l in range(L0, LAYERS) for x in AT + FF}
     zero = lambda *s: torch.zeros(s, device=DEV)
     sp = Sparse(SPARSE, OUT / f"est-{EST}.pt") if EST else None
-    slow = lambda l: sp.load(l) if sp and l in sp.l else None
+
+    def slow(l):
+        if not sp or l not in sp.l:
+            return None
+        b = AHEAD.pop(("sp", l), None)
+        return sp.load(l, b.result() if b else None)
+
+    def ahead(l, kind, step):  # (l, kind) の次に使うものを読み始める。step: 1=前向き、-1=後ろ向き
+        if step == (1 if kind == "att" else -1):
+            kind = "ffn" if kind == "att" else "att"
+        else:
+            l, kind = l + step, "ffn" if kind == "att" else "att"
+        if not L0 <= l < LAYERS:
+            return
+        for x in AT if kind == "att" else FF:
+            if W[l, x] not in AHEAD:
+                AHEAD[W[l, x]] = POOL.submit(W[l, x].read)
+        if kind == "ffn" and sp and l in sp.l and ("sp", l) not in AHEAD:
+            AHEAD["sp", l] = POOL.submit(sp.rows, l)
     free_ = lambda l, x: not (EST and l < KEEP and x in FF + ("ffn_norm",))  # 動かしてよいか
     P = {l: {**{n: zero(*G_[l][n].shape) for n in NORM if free_(l, n)}, **{"s_" + x: zero(W[l, x].d[1]) for x in AT + FF if free_(l, x)},
              **{"d_" + x: zero(W[l, x].d[1], W[l, x].d[0] // 256) for x in AT + FF if free_(l, x)}} for l in range(L0, LAYERS)}
@@ -196,6 +251,7 @@ def main():
         for l in range(L0, LAYERS):
             for kind, names, _ in PARTS:
                 w, z_ = {x: W[l, x].get(P[l].get("d_" + x)) for x in names}, slow(l) if kind == "ffn" else None
+                ahead(l, kind, 1)
                 p = P[l] if z_ is None else {n: v.to(DEV) for n, v in P[l].items()}
                 for k in range(len(X)):
                     X[k] = layer(kind, X[k].float(), G_[l], w, p, z_, D.ans(k)).to(BF)
@@ -249,6 +305,7 @@ def main():
             for l in range(L0, LAYERS):
                 for kind, names, _ in PARTS:
                     w, z_ = {n: W[l, n].get(P[l].get("d_" + n)) for n in names}, slow(l) if kind == "ffn" else None
+                    ahead(l, kind, 1)
                     H.append(x.to(BF).cpu()); x = layer(kind, x, G_[l], w, P[l], z_, D.ans(k))
                     del w, z_
             pt = torch.arange(L, device=DEV)[None]
@@ -271,6 +328,7 @@ def main():
                 g_[l] = {}
                 for kind, names, own in reversed(PARTS):
                     w, z_ = {n_: W[l, n_].get(P[l].get("d_" + n_)) for n_ in names}, slow(l) if kind == "ffn" else None
+                    ahead(l, kind, -1)
                     ks = [k_ for k_ in list(own) + ["s_" + n_ for n_ in names] + ["d_" + n_ for n_ in names] + (["e_P", "e_M", "e_con", "e_out"] if z_ else []) if k_ in P[l]]
                     with torch.enable_grad():
                         x1 = H.pop().to(DEV).float().requires_grad_()
@@ -289,7 +347,7 @@ def main():
                     g = g_[l][n_]
                     m1[l][n_].mul_(.9).add_(g, alpha=.1); m2[l][n_].mul_(.99).addcmul_(g, g, value=.01)
                     q = (m2[l][n_] / (1 - .99 ** ad)).sqrt()
-                    v -= (lr * (3 if n_ in ("e_P", "e_M", "e_con") else 1) * (m1[l][n_] / (1 - .9 ** ad)) / (q + q.mean() + 1e-20)).to(v.device)  # 答えにほとんど効かないものは、あまり動かさない
+                    v -= (lr * (m1[l][n_] / (1 - .9 ** ad)) / (q + q.mean() + 1e-20)).to(v.device)  # 答えにほとんど効かないものは、あまり動かさない
             ls.append(lo)
             if len(ls) == 1 and CUDA:
                 torch.cuda.reset_peak_memory_stats()
