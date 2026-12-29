@@ -25,13 +25,14 @@ def main():
     T = torch.load(OUT / "teacher.pt")
     R = json.loads(RES.read_text(encoding="utf-8")) if RES.exists() else {}
     for k in env("TR_LIST", "IQ3").split(","):
-        p, sparse = find(k.removesuffix("+20")), k.endswith("+20")  # +20 = 「効いている部品だけ」の計算つき
+        p, _, sparse = k.partition("+")  # +20 = 「効いている部品だけ」の計算つき、+名前 = 見積もりを作り直したもの (est-名前.pt)
+        p = find(p)
         if k in R or p is None:
             say(f"{k}: {'測定ずみ' if k in R else 'ファイルが見つかりません'}"); continue
         A, t0 = Gguf(p), time.time()
         small = A.t["token_embd.weight"][0][1] == len(keep)
         e = table([((A, pos[i]) if pos[i] >= 0 else (T8, i)) if small else (A, i) for i in uni], uni)
-        XE, XV, sp = ev.embed(e), val.embed(e), Sparse(SPARSE) if sparse else None
+        XE, XV, sp = ev.embed(e), val.embed(e), Sparse(SPARSE, OUT / f"est-{sparse}.pt" if sparse != "20" else None) if sparse else None
         for l in range(LAYERS):
             n_ = lambda x: f"blk.{l}.{x}.weight"
             g = norms(A, l)

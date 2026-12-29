@@ -258,12 +258,15 @@ def logp(z):
 class Sparse:
     """20tok/s版の計算: ゲートが大きい部品だけ正確に計算し、残りは見積もりで足す"""
 
-    def __init__(self, path):
+    def __init__(self, path, est=None):  # est: 作り直した見積もり (glimmer_est.py の est-*.pt)
         self.m = np.memmap(path, np.uint8, "r")
+        self.est = torch.load(est, map_location="cpu") if est else None
         h = self.m[:4096].tobytes()
         assert h[:8] == b"MUSEFFN3", path
         self.n, _, _, self.K = struct.unpack_from("<4I", h, 8)
         self.l = {struct.unpack_from("<I", h, 88 + 16 * i)[0]: struct.unpack_from("<IQ", h, 92 + 16 * i) for i in range(self.n)}
+        if self.est:
+            self.l = {l: v for l, v in self.l.items() if l in self.est}
 
     def load(self, l):
         R, p = self.l[l]
@@ -293,14 +296,23 @@ class Sparse:
         for _ in range(60):
             v = k * (1 + torch.exp(-v))
         z["gt"], z["dT"] = v, z.pop("d").T.contiguous()
+        return Sparse.put(z, self.est[l]) if self.est else z
+
+    @staticmethod
+    def put(z, c):  # 残りの見積もりを差しかえる
+        c = {k: v.to(DEV) for k, v in c.items()}
+        z.update(out=c["out"], con=c["con"], P=c["P"].float() * c["ps"][:, None], M=c["M"].float() * c["ms"][:, None])
         return z
 
     @staticmethod
     def run(z, y, gate):
+        return (Sparse.core(z, y, gate) + (y @ z["P"].T) @ z["M"] + z["con"]) * z["out"]
+
+    @staticmethod
+    def core(z, y, gate):  # 正確に計算する分だけ
         g = lin(y, gate)
         a = F.silu(g) * lin(y * z["xin"], z["u"])
-        o = lin((a - z["mean"]) * (g >= z["gt"]), z["dT"])
-        return (o + (y @ z["P"].T) @ z["M"] + z["con"]) * z["out"]
+        return lin((a - z["mean"]) * (g >= z["gt"]), z["dT"])
 
 
 # ---- 文章

@@ -155,23 +155,28 @@ static int mf_cols(const char *path, float margin) {
     return n;
 }
 
-// 選ばなかった分の見積もりを、作り直したもの (<補助ファイル名>.fix) に差しかえる
-// 形: "MUSEFIX1", 層数, E, F, R → 層ごとに 層番号, R, float 出力倍率 E, 定数 E, Mの倍率 R, int8 M (R x E)
+// 選ばなかった分の見積もりを、作り直したもの (<補助ファイル名>.fix。MUSE_FFN_FIX があればそのファイル) に差しかえる
+// 形: "MUSEFIX2", 層数, E, F, 0 → 層ごとに 層番号, R, float 出力倍率 E, 定数 E, Mの倍率 R, Pの倍率 R, int8 M (R x E), P (R x E)
+// 前の形 "MUSEFIX1" には Pの倍率 と P がない (もとの P を使う)
 static int mf_fix(const char *path) {
     char name[1024];
-    snprintf(name, sizeof name, "%s.fix", path);
+    const char *other = getenv("MUSE_FFN_FIX");
+    if (other && *other) snprintf(name, sizeof name, "%s", other);
+    else snprintf(name, sizeof name, "%s.fix", path);
     FILE *f = fopen(name, "rb");
     uint32_t h[6];
-    if (!f) return 0;
     int n = 0;
-    if (fread(h, 4, 6, f) == 6 && !memcmp(h, "MUSEFIX1", 8) && (int) h[3] == S.E && (int) h[4] == S.F) for (uint32_t i = 0; i < h[2]; i++) {
+    if (!f) { fprintf(stderr, "muse_ffn: %s を開けません。もとの見積もりを使います\n", name); return 0; }
+    const int ok = fread(h, 4, 6, f) == 6 && !memcmp(h, "MUSEFIX", 7) && (int) h[3] == S.E && (int) h[4] == S.F, v2 = ok && ((const char *) h)[7] == '2';
+    if (ok) for (uint32_t i = 0; i < h[2]; i++) {
         uint32_t m[2];
-        if (fread(m, 4, 2, f) != 2 || m[0] >= MF_LAYERS || !S.l[m[0]].rows || (int) m[1] != S.l[m[0]].rank) break;
+        if (fread(m, 4, 2, f) != 2 || m[0] >= MF_LAYERS || !S.l[m[0]].rows || m[1] == 0 || m[1] > 4096 || (!v2 && (int) m[1] != S.l[m[0]].rank)) break;
         mf_layer *l = &S.l[m[0]];
-        const size_t E = S.E, R = m[1], nf = 2 * E + R;
-        float *q = (float *) mf_alloc(nf * 4 + R * E);
-        if (!q || fread(q, 1, nf * 4 + R * E, f) != nf * 4 + R * E) break;
+        const size_t E = S.E, R = m[1], nf = 2 * E + (v2 ? 2 : 1) * R, all = nf * 4 + (v2 ? 2 : 1) * R * E;
+        float *q = (float *) mf_alloc(all);
+        if (!q || fread(q, 1, all, f) != all) break;
         l->out = q; l->con = q + E; l->ms = q + 2 * E; l->M = (const int8_t *) (q + nf);
+        if (v2) { l->ps = l->ms + R; l->P = l->M + R * E; l->rank = (int) R; }
         n++;
     }
     fclose(f);
