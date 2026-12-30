@@ -43,15 +43,15 @@
 // 手順: 1bit版でゲートを見積もる → 大きくなりそうな部品だけ正確なゲートを計算 → 本当に大きいものだけ up/down を計算
 // 選ばなかった部品の分は、P で R 個の数に縮めた入力から M で見積もって足す
 typedef struct { char magic[8]; uint32_t n_layer, n_embd, n_ff, n_thr; float frac[16]; struct { uint32_t il, rank; uint64_t off; } l[MF_LAYERS]; } mf_head;
-typedef struct { const float *xin, *out, *con, *mean, *tu, *td, *ps, *ms, *mu, *cr, *ts; float *gt, *tau; int rank, D; const int32_t *idx; const int8_t *P, *M; const uint8_t *rows, *bits; const char *gate; } mf_layer;
+typedef struct { const float *xin, *out, *con, *mean, *tu, *td, *ps, *ms, *mu, *cr, *ts; float *gt, *tau; int rank, D; const int32_t *idx; const int8_t *P, *M; const uint8_t *rows, *bits; const char *gate; const float *pin, *mc, *ps4, *ms4; const uint8_t *P4, *M4; int r4; } mf_layer;
 
 static struct {
     int E, F, k;
     mf_layer l[MF_LAYERS];
     float *y;           // スレッドごとの足し込み先
     float corr[MF_THREADS][MF_NT];
-    float part[MF_THREADS][2];  // 準備を分担したときの、入力の合計と平均行との内積
-    int8_t *xq, *lut; float *xs, *sk, off[MF_NT], base[MF_NT]; char *q8k; size_t qs;
+    float part[MF_THREADS][3];  // 準備を分担したときの、入力の合計と平均行との内積
+    int8_t *xq, *xq2, *lut; float *xs, *xs2, *sk, *z, off[MF_NT], off2[MF_NT], base[MF_NT]; char *q8k; size_t qs;
     int max_nt, pre;    // まとめて計算する上限、先読みするスレッド数
     atomic_int chunk;
     int64_t t0, t1, last, gap, ngap, calls[2], tokens[2], used[MF_THREADS][8], us[2];
@@ -157,6 +157,9 @@ static int mf_cols(const char *path, float margin) {
 
 // 選ばなかった分の見積もりを、作り直したもの (<補助ファイル名>.fix。MUSE_FFN_FIX があればそのファイル) に差しかえる
 // 形: "MUSEFIX2", 層数, E, F, 0 → 層ごとに 層番号, R, float 出力倍率 E, 定数 E, Mの倍率 R, Pの倍率 R, int8 M (R x E), P (R x E)
+// 混ぜた形 "MUSEFIX5" (効きの大きい K 行だけ 8bit、残りの R 行は 4bit): 層ごとに 層番号, K, R, 0, float 出力倍率 E, 定数 E, 4bitのPの列の倍率 E, 4bitのMの列の倍率 E,
+//   8bitの Mの倍率 K, Pの倍率 K, 4bitの Mの倍率 R, Pの倍率 R, int8 M (K x E), P (K x E), 4bit M (R x E/2), P (R x E/2)
+//   4bitの並びは up/down の行と同じ (64個ごとに、前の32個が下の4bit、後ろの32個が上の4bit、値+8)
 // 前の形 "MUSEFIX1" には Pの倍率 と P がない (もとの P を使う)
 static int mf_fix(const char *path) {
     char name[1024];
@@ -167,16 +170,20 @@ static int mf_fix(const char *path) {
     uint32_t h[6];
     int n = 0;
     if (!f) { fprintf(stderr, "muse_ffn: %s を開けません。もとの見積もりを使います\n", name); return 0; }
-    const int ok = fread(h, 4, 6, f) == 6 && !memcmp(h, "MUSEFIX", 7) && (int) h[3] == S.E && (int) h[4] == S.F, v2 = ok && ((const char *) h)[7] == '2';
+    const int ok = fread(h, 4, 6, f) == 6 && !memcmp(h, "MUSEFIX", 7) && (int) h[3] == S.E && (int) h[4] == S.F, v5 = ok && ((const char *) h)[7] == '5', v2 = v5 || (ok && ((const char *) h)[7] == '2');
     if (ok) for (uint32_t i = 0; i < h[2]; i++) {
-        uint32_t m[2];
-        if (fread(m, 4, 2, f) != 2 || m[0] >= MF_LAYERS || !S.l[m[0]].rows || m[1] == 0 || m[1] > 4096 || (!v2 && (int) m[1] != S.l[m[0]].rank)) break;
+        uint32_t m[4] = { 0 };
+        if (fread(m, 4, v5 ? 4 : 2, f) != (v5 ? 4 : 2) || m[0] >= MF_LAYERS || !S.l[m[0]].rows || m[1] == 0 || m[1] > 4096 || m[2] % MF_GROUP || m[2] > 8192 || (!v2 && (int) m[1] != S.l[m[0]].rank)) break;
         mf_layer *l = &S.l[m[0]];
-        const size_t E = S.E, R = m[1], nf = 2 * E + (v2 ? 2 : 1) * R, all = nf * 4 + (v2 ? 2 : 1) * R * E;
+        const size_t E = S.E, R = m[1], R4 = m[2], nf = (v5 ? 4 : 2) * E + (v2 ? 2 : 1) * R + 2 * R4, all = nf * 4 + (v2 ? 2 : 1) * R * E + R4 * E;
         float *q = (float *) mf_alloc(all);
         if (!q || fread(q, 1, all, f) != all) break;
         l->out = q; l->con = q + E; l->ms = q + 2 * E; l->M = (const int8_t *) (q + nf);
-        if (v2) { l->ps = l->ms + R; l->P = l->M + R * E; l->rank = (int) R; }
+        if (v5) {
+            l->pin = q + 2 * E; l->mc = q + 3 * E; l->ms = q + 4 * E; l->ps = l->ms + R; l->P = l->M + R * E; l->rank = (int) R;
+            l->ms4 = l->ps + R; l->ps4 = l->ms4 + R4; l->M4 = (const uint8_t *) (l->P + R * E); l->P4 = l->M4 + R4 * E / 2; l->r4 = (int) R4;
+        }
+        else if (v2) { l->ps = l->ms + R; l->P = l->M + R * E; l->rank = (int) R; }
         n++;
     }
     fclose(f);
@@ -238,6 +245,9 @@ static int mf_init(void) {
     S.lut = (int8_t *) ggml_aligned_malloc(MF_NT * E * 4);
     S.sk = (float *) ggml_aligned_malloc(MF_NT * (E / 512) * sizeof(float));
     S.xs = (float *) ggml_aligned_malloc(MF_NT * (E / 256) * sizeof(float));
+    S.xq2 = (int8_t *) ggml_aligned_malloc(MF_NT * E);
+    S.xs2 = (float *) ggml_aligned_malloc(MF_NT * (E / 256) * sizeof(float));
+    S.z = (float *) ggml_aligned_malloc((size_t) MF_THREADS * MF_NT * (E + 32) * sizeof(float));
     S.qs = ggml_row_size(GGML_TYPE_Q8_K, E);
     S.q8k = (char *) ggml_aligned_malloc(MF_NT * S.qs);
     S.log = getenv("MUSE_FFN_LOG");
@@ -246,9 +256,7 @@ static int mf_init(void) {
 }
 
 // 入力を256個ごとの倍率つき int8 にする
-static float mf_quant(const float *x, const float *xin, int E, int t, int b0, int b1) {
-    int8_t *xq = S.xq + (size_t) t * E;
-    float *xs = S.xs + t * (E / 256);
+static float mf_quant(const float *x, const float *xin, int8_t *xq, float *xs, int b0, int b1) {
     float off = 0;
     for (int b = b0 * 256; b < b1 * 256; b += 256) {
         float mx = 1e-20f, v[256];
@@ -268,11 +276,10 @@ static inline float mf_hsum(__m256 v) {
     return _mm_cvtss_f32(_mm_add_ss(a, _mm_movehdup_ps(a)));
 }
 
-static inline float mf_dot(const uint8_t *r, int E, int t) {
-    const float *xs = S.xs + t * (E / 256);
+static inline float mf_dot(const uint8_t *r, int E, const int8_t *xq, const float *xs, float off) {
     const __m256i m = _mm256_set1_epi8(15);
     __m256 acc = _mm256_setzero_ps();
-    const __m256i *x = (const __m256i *) (S.xq + (size_t) t * E);
+    const __m256i *x = (const __m256i *) xq;
     for (int b = 0; b < E / 256; b++, r += 128, x += 8) {
         __m256i s0 = _mm256_setzero_si256(), s1 = s0;
 #pragma GCC unroll 4
@@ -283,7 +290,7 @@ static inline float mf_dot(const uint8_t *r, int E, int t) {
         }
         acc = _mm256_fmadd_ps(_mm256_set1_ps(xs[b]), _mm256_cvtepi32_ps(_mm256_add_epi32(s0, s1)), acc);
     }
-    return mf_hsum(acc) - S.off[t];
+    return mf_hsum(acc) - off;
 }
 
 // 16部品ぶんの down 行をまとめて足し込む
@@ -432,6 +439,28 @@ static void mf_rest(const mf_layer *l, const float *x, int j, int E, float *y) {
     for (int e = 0; e < E; e += 8) _mm256_store_ps(y + e, _mm256_fmadd_ps(v, _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_loadl_epi64((const __m128i *) (M + e)))), _mm256_load_ps(y + e)));
 }
 
+// 同じことを 4bit の P と M で、16行ずつまとめてする (R は16の倍数)。g0〜g1 は16行の組の番号
+static void mf_rest4(const mf_layer *l, int g0, int g1, int nt, int E, float *Y, float *Z) {
+    float corr[MF_NT] = { 0 };
+    if (g0 >= g1) return;
+    for (int t = 0; t < nt; t++) memset(Z + (size_t) t * (E + 32), 0, E * sizeof(float));
+    for (int g = g0 * MF_GROUP; g < g1 * MF_GROUP; g += MF_GROUP) {
+        const uint8_t *r[MF_GROUP];
+        for (int t = 0; t < nt; t++) {
+            float c[MF_GROUP];
+            for (int i = 0; i < MF_GROUP; i++) c[i] = mf_dot(l->P4 + (size_t) (g + i) * (E / 2), E, S.xq2 + (size_t) t * E, S.xs2 + t * (E / 256), S.off2[t]) * l->ps4[g + i] * l->ms4[g + i];
+            for (int i = 0; i < MF_GROUP; i++) r[i] = l->M4 + (size_t) (g + i) * (E / 2);
+            mf_add(r, c, MF_GROUP, E, Z + (size_t) t * (E + 32), &corr[t]);
+        }
+    }
+    for (int t = 0; t < nt; t++) {
+        float *y = Y + (size_t) t * (E + 32);
+        const float *z = Z + (size_t) t * (E + 32);
+        const __m256 q = _mm256_set1_ps(corr[t]);
+        for (int e = 0; e < E; e += 8) _mm256_store_ps(y + e, _mm256_fmadd_ps(_mm256_sub_ps(_mm256_load_ps(z + e), q), _mm256_loadu_ps(l->mc + e), _mm256_load_ps(y + e)));
+    }
+}
+
 int muse_ffn_try(const struct ggml_cgraph *g, int n, const struct ggml_compute_params *p) {
     if (mf_state < 0 || n + 3 >= g->n_nodes) return 0;
     struct ggml_tensor *a = g->nodes[n], *b = g->nodes[n + 1], *u = g->nodes[n + 2], *d = g->nodes[n + 3];
@@ -464,21 +493,23 @@ int muse_ffn_try(const struct ggml_cgraph *g, int n, const struct ggml_compute_p
         // 準備も全スレッドで分ける (256個ごとの区切り)
         const int nb = E / 256, b0 = nb * ith / nth, b1 = nb * (ith + 1) / nth;
         const float *f = MF_X(0);
-        S.part[ith][0] = mf_quant(f, l->xin, E, 0, b0, b1);
+        S.part[ith][0] = mf_quant(f, l->xin, S.xq, S.xs, b0, b1);
+        if (l->r4) S.part[ith][2] = mf_quant(f, l->pin, S.xq2, S.xs2, b0, b1);
         S.part[ith][1] = sk_base(f, l->mu, b0 * 256, b1 * 256);
         if (b1 > b0) quantize_row_q8_K(f + b0 * 256, S.q8k + b0 * (S.qs / nb), (b1 - b0) * 256);
         sk_table(f, l->idx, l->cr, C * ith / nth, C * (ith + 1) / nth, S.lut, S.sk);
         ggml_barrier(p->threadpool);
         if (ith == 0) {
-            float o = 0, m = 0;
-            for (int k = 0; k < nth; k++) { o += S.part[k][0]; m += S.part[k][1]; }
-            S.off[0] = o; S.base[0] = m;
+            float o = 0, m = 0, o2 = 0;
+            for (int k = 0; k < nth; k++) { o += S.part[k][0]; m += S.part[k][1]; o2 += S.part[k][2]; }
+            S.off[0] = o; S.base[0] = m; S.off2[0] = o2;
         }
         ggml_barrier(p->threadpool);
     } else {
         ggml_barrier(p->threadpool);
         for (int t; (t = atomic_fetch_add_explicit(&S.chunk, 1, memory_order_relaxed)) < nt; ) {
-            S.off[t] = mf_quant(MF_X(t), l->xin, E, t, 0, E / 256);
+            S.off[t] = mf_quant(MF_X(t), l->xin, S.xq + (size_t) t * E, S.xs + t * (E / 256), 0, E / 256);
+            if (l->r4) S.off2[t] = mf_quant(MF_X(t), l->pin, S.xq2 + (size_t) t * E, S.xs2 + t * (E / 256), 0, E / 256);
             quantize_row_q8_K(MF_X(t), S.q8k + t * S.qs, E);
             S.base[t] = sk_base(MF_X(t), l->mu, 0, E);
             sk_table(MF_X(t), l->idx, l->cr, 0, C, S.lut + (size_t) t * D * 4, S.sk + t * C);
@@ -488,6 +519,7 @@ int muse_ffn_try(const struct ggml_cgraph *g, int n, const struct ggml_compute_p
         ggml_barrier(p->threadpool);
     }
 
+    if (l->r4) mf_rest4(l, l->r4 / MF_GROUP * ith / nth, l->r4 / MF_GROUP * (ith + 1) / nth, nt, E, Y, S.z + (size_t) ith * MF_NT * (E + 32));
     for (int j = l->rank * ith / nth; j < l->rank * (ith + 1) / nth; j++) for (int t = 0; t < nt; t++) mf_rest(l, MF_X(t), j, E, Y + (size_t) t * (E + 32));
 
     const uint8_t *row[MF_NT][MF_GROUP];
@@ -547,7 +579,7 @@ int muse_ffn_try(const struct ggml_cgraph *g, int n, const struct ggml_compute_p
             const uint8_t *rw = l->rows + (size_t) i * E;
             for (int t = 0; t < nt; t++) {
                 if (!(sel[t] >> k & 1)) continue;
-                const float v = gv[k][t] * l->tu[i] * mf_dot(rw, E, t);
+                const float v = gv[k][t] * l->tu[i] * mf_dot(rw, E, S.xq + (size_t) t * E, S.xs + t * (E / 256), S.off[t]);
                 row[t][ng[t]] = rw + E / 2;
                 co[t][ng[t]++] = (v - l->mean[i]) * l->td[i];
                 if (ng[t] == MF_GROUP) { mf_add(row[t], co[t], ng[t], E, Y + (size_t) t * (E + 32), &corr[t]); ng[t] = 0; }

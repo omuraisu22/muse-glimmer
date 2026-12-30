@@ -314,6 +314,8 @@ class Sparse:
     def put(z, c):  # 残りの見積もりを差しかえる
         c = {k: v.to(DEV) for k, v in c.items()}
         z.update(out=c["out"], con=c["con"], P=c["P"].float() * c["ps"][:, None], M=c["M"].float() * c["ms"][:, None])
+        if "P4" in c:  # 一部を 4bit にした見積もり
+            z["P"] = torch.cat((z["P"], c["P4"].float() * c["ps4"][:, None] * c["pin"])); z["M"] = torch.cat((z["M"], c["M4"].float() * c["ms4"][:, None] * c["mc"]))
         return z
 
     @staticmethod
