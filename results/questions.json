@@ -2590,5 +2590,521 @@
     "reasoning": "「ドラえもん」「鉄腕アトム」「ドラゴンボール」の作者をそれぞれ答えて。\n\nWe need answer authors. Doraemon: Fujiko Fujio (Fujimoto Satoshi). Tetsuwan Atom: same Fujiko Fujio. Dragon Ball: Toriyama Akira.\n\nProbably Japanese answer. User Japanese. Provide list.\n\nProbably simple.\n\nEnsure correct: ドラえもん - 藤子・F・不二道 (藤本 悟)\n鉄腕アトム - same\nドラゴンボール - 鳥山 明\n\nAnswer in Japanese.\n\nProbably no trick.\n\nProvide."
    }
   ]
+ },
+ {
+  "id": "194",
+  "name": "質問36個 V141＋見積もり e7",
+  "answers": [
+   {
+    "q": "日本の47都道府県のうち、海に面していない県をすべて挙げて。",
+    "tokens": 372,
+    "tok_s": 18.0,
+    "content": "日本の47都道府県のうち、海に面していない県は、以下の7県です。\n\n1. **埼玉県**\n2. **山形県**\n3. **福島県**\n4. **岐阜県**\n5. **滋賀県**\n6. **京都府**\n7. **奈良県**",
+    "reasoning": "Japanese 47 prefectures, list all that do not face sea.\n\nNeed enumerate inland prefectures.\n\nJapan: Hokkaido etc coastal.\n\nInland: Yamagata, Fukushima, Niigata? Niigata faces Sea of Japan - yes coastal.\n\nList: Yamagata, Fukushima, Toyama? Toyama faces sea. Ishikawa faces.\n\nCentral: Gifu, Aichi? Aichi faces Pacific. Shizuoka faces.\n\nNagoya? Let's systematic.\n\nPrefectures not touching ocean:\n\n- Yamagata (山形県)\n- Fukushima (福島県)\n- Gifu (岐阜県)\n- Shiga (滋賀県)\n- Aichi? No.\n- Nara (奈良県)\n- Kyoto (京都府)\n- Shizuoka? No\n- Fukuoka? No\n- Saga? No\n- Miyazaki? No\n- Kagoshima? No\n- Okinawa? No\n\nAlso: ???\n\nCheck: Tottori faces, Shimane faces, Okayama faces, Hyogo faces, Osaka faces, Wakayama faces, Mie faces, Kanagawa faces, Tokyo faces, Saitama? Saitama does not face sea. Yes Saitama inland.\n\nAlso: ???\n\nList: Saitama, Yamagata, Fukushima, Gifu, Shiga, Kyoto, Nara\n\nThat's 7.\n\nAny others? ... I think also ???\n\nCheck map: 7 prefectures inland.\n\nAnswer in Japanese list.\n\n"
+   },
+   {
+    "q": "1から100までの整数のうち、3でも5でも割り切れない数はいくつある？途中の考えも短く書いて。",
+    "tokens": 201,
+    "tok_s": 18.2,
+    "content": "3でも5でも割り切れない数を数えます。\n\n- 3の倍数： $\\lfloor 100/3 \\rfloor = 33$ 個\n- 5の倍数： $\\lfloor 100/5 \\rfloor = 20$ 個\n- 15の倍数（重複分）： $\\lfloor 100/15 \\rfloor = 6$ 個\n\n包除理で引く：\n\n$$100 - 33 - 20 + 6 = 53$$\n\n**53個**",
+    "reasoning": "1 to 100 integers, not divisible by 3 nor 5, how many? Short reasoning.\n\nJapanese answer.\n\nCount total 100 - multiples 3 - multiples 5 + multiples 15.\n\nMultiples 3: floor 100/3=33\n5:20\n15:6\n\nSo 100-33-20+6=53\n\nAnswer 53.\n\nShort reasoning in Japanese."
+   },
+   {
+    "q": "太郎は花子より3歳年上で、2人の年齢の合計は31歳です。5年後の太郎は何歳ですか？",
+    "tokens": 238,
+    "tok_s": 20.2,
+    "content": "花子の年齢を $x$ 歳とすると、太郎は $x+3$ 歳です。\n\n2人の年齢の合計は31歳なので\n\n$$x + (x+3) = 31$$\n$$2x + 3 = 31$$\n$$2x = 28$$\n$$x = 14$$\n\nしたがって、花子は14歳、太郎は $14+3=17$ 歳です。\n\n5年後、太郎は $17+5=22$ 歳になります。",
+    "reasoning": "太郎は花子より3歳年上で、2人の年齢の合計は31歳です。5年後の太郎は何歳ですか？\n\nJapanese math problem.\n\nTaro is 3 years older than Hanako, sum ages 31. In 5 years, how old is Taro?\n\nLet Hanako x, Taro x+3, sum 2x+3=31 => 2x=28 => x=14, Taro=17. +5 =22.\n\nAnswer 22歳.\n\nProbably simple.\n\nProvide solution in Japanese? Question Japanese. Answer Japanese.\n\nProbably explain.\n\n"
+   },
+   {
+    "q": "「情けは人の為ならず」の本来の意味を、よくある誤解と一緒に2文で説明して。",
+    "tokens": 236,
+    "tok_s": 22.1,
+    "content": "「情けは人の為ならず」の本来の意味は、「情けをかけることは、相手のためにはならない」という警告です。よくある誤解は、「情けをかけるのは人のためだ」という意味だと思われていることです。",
+    "reasoning": "We need answer in Japanese? User Japanese. Explain original meaning, with common misunderstanding, in 2 sentences.\n\nProbably: 本来は「情けをかけるのは、人のためにはならない」という意味で、情けをかけることは相手のためにならない、むしろ害になるという警告です。よくある誤解は「情けをかけるのは人のためだ」という意味だと思われていることです。\n\nThat's 2 sentences. Need ensure 2 sentences. Count periods. First sentence ends. Second sentence ends.\n\nMake sure exactly 2 sentences.\n\nProbably: 「情けは人の為ならず」の本来の意味は、「情けをかけることは、相手のためにはならない」という警告です。よくある誤解は、「情けをかけるのは人のためだ」という意味だと思われていることです。\n\nThat's 2 sentences."
+   },
+   {
+    "q": "次の文を自然な英語にして：「急に雨が降ってきたので、駅まで走ったけど、結局電車に間に合わなかった。」",
+    "tokens": 172,
+    "tok_s": 23.6,
+    "content": "It suddenly started raining, so I ran to the station, but I still missed the train.",
+    "reasoning": "次の文を自然な英語にして：「急に雨が降ってきたので、駅まで走ったけど、結局電車に間に合わなかった。」\n\nWe need translate to natural English. Probably: It suddenly started raining, so I ran to the station, but I still missed the train.\n\nProvide natural English. Probably just answer.\n\nUser Japanese. Respond in English? Probably give translation. Maybe also Japanese explanation? Likely just English sentence.\n\nProvide: It suddenly started raining, so I ran to the station, but I still missed the train.\n\nCould be \"I ran to the station when it suddenly started raining, but I still missed the train.\"\n\nNatural.\n\nAnswer that.\n\nProbably keep simple.\n\n"
+   },
+   {
+    "q": "Pythonで、文字列の中で一番多く出てくる文字とその回数を返す関数を書いて。同じ回数なら先に出てきた文字を返して。",
+    "tokens": 332,
+    "tok_s": 20.4,
+    "content": "```python\ndef most_common_char(s: str) -> tuple[str | None, int]:\n    \"\"\"\n    文字列の中で一番多く出てくる文字とその回数を返す。\n    同じ回数なら、先に出てきた文字を返す。\n    空文字列の場合は (None, 0) を返す。\n    \"\"\"\n    counts = {}\n    for ch in s:\n        counts[ch] = counts.get(ch, 0) + 1\n\n    best_char = None\n    best_count = 0\n    for ch, count in counts.items():  # 辞書は挿入順を保持する\n        if count > best_count:  # > なので、同数なら先の文字が残る\n            best_char = ch\n            best_count = count\n\n    return best_char, best_count\n\n\n# 使い方\nprint(most_common_char(\"banana\"))  # ('a', 3)\nprint(most_common_char(\"abc\"))     # ('a', 1)\nprint(most_common_char(\"\"))       # (None, 0)\n```",
+    "reasoning": "Pythonで、文字列の中で一番多く出てくる文字とその回数を返す関数を書いて。同じ回数なら先に出てきた文字を返して。\n\nNeed write function. Probably Japanese answer? User Japanese. Provide code.\n\nDefine most_common_char(s) -> tuple? Return char and count.\n\nHandle empty? Probably return (None,0) or raise? Mention.\n\nUse dict preserve order, iterate, track max strictly >.\n\nProvide example.\n\nProbably simple.\n\nUse Japanese explanation.\n\n"
+   },
+   {
+    "q": "Swiftの struct と class の違いを、初心者向けに3つだけ教えて。",
+    "tokens": 464,
+    "tok_s": 18.3,
+    "content": "Swiftの `struct` と `class` の違いは、初心者向けに3つだけまとめるとこうなります。\n\n### 1. コピーされるか、共有されるか\n*   **`struct`（値型）**: 値を代入するとき、**中身のコピーが作られます**。元の値と新しい値が別々に存在します。\n*   **`class`（参照型）**: 値を代入するとき、**同じものを指し示すようになります**。元の値と新しい値で、同じデータを見ています。\n\n```swift\n// struct: コピーされる\nvar p1 = Point(x: 1, y: 2)\nvar p2 = p1\np2.x = 10\nprint(p1.x) // 1 のまま\n\n// class: 共有される\nvar p1 = Point(x: 1, y: 2)\nvar p2 = p1\np2.x = 10\nprint(p1.x) // 10 になってしまう\n```\n\n### 2. 変更が影響し合うか\n*   **`struct`**: 1つを変更しても、もう1つには影響しません。安全です。\n*   **`class`**: 1つを変更すると、同じものを指しているもう1つにも影響してしまいます。\n\n### 3. 継承できるか\n*   **`struct`**: 継承できません。`struct` は「自分だけのもの」です。\n*   **`class`**: 継承できます。`class` は、他の `class` の機能を継承して、自分のものにできます。\n\n```swift\nclass Animal { ... }\nclass Dog: Animal { ... } // Animal を継承\n```\n\n**覚え方:** `struct` は「コピーされる安全な箱」 `class` は「共有される、継承できる箱」と覚えると分かりやすいです。",
+    "reasoning": "Swift struct vs class differences beginner 3 only. Japanese presumably. Provide 3 points.\n\nProbably value type vs reference type, copy vs share, inheritance etc.\n\nAnswer in Japanese, beginner friendly, 3 only.\n\nEnsure exactly 3? Probably list 3.\n\n"
+   },
+   {
+    "q": "光合成と呼吸の違いを、中学生にわかるように短く説明して。",
+    "tokens": 234,
+    "tok_s": 18.1,
+    "content": "光合成と呼吸は、ちょうど逆の働きをしています。\n\n**光合成（植物だけ）**\n太陽の光のエネルギーを使って、二酸化炭素（CO₂）から栄養（デンプンなど）を作ること。\n酸素（O₂）を出す。昼に起こる。\n\n**呼吸（すべての生き物）**\n食べた栄養をエネルギーに変えること。\n酸素（O₂）を吸って、二酸化炭素（CO₂）を出す。昼も夜もずっと起こる。\n\nつまり、光合成は「作る」働き、呼吸は「使う」働きです。",
+    "reasoning": "光合成と呼吸の違いを、中学生にわかるように短く説明して。\n\nJapanese request: Explain difference between photosynthesis and respiration to middle school student, briefly.\n\nProvide short explanation. Probably in Japanese.\n\nUse simple analogy.\n\nPhotosynthesis: plants make food using sunlight, CO2 -> O2, daytime.\nRespiration: all living things consume oxygen, food -> CO2, energy, anytime.\n\nMake short.\n\nProbably bullet points.\n\nEnsure friendly tone.\n\n"
+   },
+   {
+    "q": "次のJavaScriptのバグを直して、理由も1行で。\nfor (var i = 0; i < 3; i++) { setTimeout(function(){ console.log(i); }, 100); }",
+    "tokens": 219,
+    "tok_s": 21.0,
+    "content": "```javascript\nfor (let i = 0; i < 3; i++) {\n  setTimeout(function() { console.log(i); }, 100);\n}\n```\n\n理由：`var`は関数スコープのためループ終了時に`i=3`になってしまうので、ブロックスコープの`let`を使う。",
+    "reasoning": "次のJavaScriptのバグを直して、理由も1行で。\nfor (var i = 0; i < 3; i++) { setTimeout(function(){ console.log(i); }, 100); }\n\nNeed fix bug, reason in one line.\n\nvar hoisting, closure captures same i, after loop i=3. Use let or closure param.\n\nProvide corrected code.\n\nProbably Japanese? User Japanese. Answer Japanese.\n\nProvide fix: let i ... or setTimeout(..., i) or function(i)\n\nReason one line: varは関数スコープでループ終了時にi=3になるため、letでブロックスコープにする。\n\nProvide code.\n\nProbably keep one line reason.\n\nOutput concise."
+   },
+   {
+    "q": "東京から大阪まで約500kmを、平均時速80kmの車で走り、途中で30分休憩します。合計で何時間何分かかる？",
+    "tokens": 186,
+    "tok_s": 19.0,
+    "content": "走行時間は\n\n$$500 \\div 80 = 6.25 \\text{時間}$$\n\n$0.25$時間は $15$分なので、走行時間は **6時間15分** です。\n\n休憩の30分を加えると、\n\n$$6\\text{時間}15\\text{分} + 30\\text{分} = 6\\text{時間}45\\text{分}$$\n\n合計で **6時間45分** かかります。",
+    "reasoning": "Tokyo to Osaka about 500km, average speed 80km, rest 30 min. Total hours minutes?\n\nCompute: 500/80 = 6.25 hours = 6 hours 15 min. +30 = 6 hours 45 min.\n\nAnswer Japanese presumably.\n\nProvide explanation.\n\nProbably simple.\n\nAnswer: 6時間45分\n\nEnsure format.\n\n"
+   },
+   {
+    "q": "敬語に直して：「明日の会議、行けなくなったから、資料だけ送っといて。」（取引先あて）",
+    "tokens": 272,
+    "tok_s": 20.4,
+    "content": "取引先あてに敬語で直すと、以下のようになります。\n\n---\n\n**【例文】**\n\n> 明日の会議につきまして、都合により出席できなくなりましたため、資料のみ送付いたします。\n> ご確認いただけますと幸いです。\n\n---\n\nより丁寧に謝罪を入れた場合：\n\n> 明日の会議につきまして、都合により出席できなくなりました。\n> ご迷惑をおかけいたします。\n> 資料のみ送付いたしますので、ご確認いただけますと幸いです。",
+    "reasoning": "敬語に直して：「明日の会議、行けなくなったから、資料だけ送っといて。」（取引先あて）\n\nWe need convert to polite Japanese for business client. Provide polite version. Probably multiple options? Probably give one formal email style.\n\nUser Japanese. Respond Japanese.\n\nProvide: 明日の会議にご参加いただけなくなりましたので、資料のみお送りいたします。 etc.\n\nProbably give polite version, maybe email template.\n\nShould be respectful.\n\nProvide: 明日の会議につきまして、都合により出席できなくなりましたため、資料のみ送付いたします。ご確認いただけますと幸いです。\n\nProbably also add apology.\n\nAnswer in Japanese.\n\nProbably simple.\n\n"
+   },
+   {
+    "q": "次の数列の次の数は？ 2, 6, 12, 20, 30, ... 規則も書いて。",
+    "tokens": 419,
+    "tok_s": 20.3,
+    "content": "次の数は **42** です。\n\n### 規則\n\n各項の差を見てみましょう。\n\n$$2,\\ 6,\\ 12,\\ 20,\\ 30,\\ \\dots$$\n$$+4,\\\\ +6,\\\\ +8,\\ +10,\\ \\dots$$\n\n差は $4, 6, 8, 10, \\dots$ と、**2ずつ増えています**。\n\nよって、次の差は $10 + 2 = 12$ になります。\n\n$$30 + 12 = 42$$\n\nまた、$n$ 番目の項は\n\n$$n(n+1)$$\n\nで表すことができます。\n\n* $1 \\times 2 = 2$\n* $2 \\times 3 = 6$\n* $3 \\times 4 = 12$\n* $4 \\times 5 = 20$\n* $5 \\times 6 = 30$\n* $6 \\times 7 = 42$",
+    "reasoning": "次の数列の次の数は？ 2, 6, 12, 20, 30, ... 規則も書いて。\n\nJapanese: Next number in sequence? 2,6,12,20,30,...\n\nDifferences: 4,6,8,10 => next diff 12 => 42\n\nRule: n-th term? 2n^2? Let's check: n=1:2, n=2:8 no.\n\nActually formula: 2,6,12,20,30 = 2*1, 2*3, 2*6, 2*10, 2*15 = 2 * triangular numbers. Triangular: n(n+1)/2. So term = n(n+1). Check: 1*2=2, 2*3=6, 3*4=12, 4*5=20, 5*6=30. Next 6*7=42.\n\nProvide rule.\n\nAnswer in Japanese presumably.\n\n"
+   },
+   {
+    "q": "日本で海に面していない県を8つすべて挙げて。",
+    "tokens": 291,
+    "tok_s": 19.1,
+    "content": "日本で海に面していない県は、以下の8県です。\n\n1. **山形県**\n2. **福島県**\n3. **群馬県**\n4. **長野県**\n5. **岐阜県**\n6. **滋賀県**\n7. **京都府**\n8. **大阪府**",
+    "reasoning": "Japanese: List all 8 prefectures in Japan that do not face sea.\n\nWe need answer. Prefectures without coastline: Yamagata, Fukushima, Nagano, Gifu, Shiga, Kyoto, Osaka, Hyogo? Wait Hyogo has sea. Let's think.\n\nJapan 47 prefectures. Inland: Yamagata, Fukushima, Nagano, Gifu, Shiga, Kyoto, Osaka, ??? Also? Let's list: Hokkaido sea, Aomori sea, Iwate sea, Akita sea, Yamagata no, Fukushima no, Ibaraki sea, Miyagi sea, Gunma no? Gunma has? Gunma borders? No sea. Wait Gunma is inland. Hmm.\n\nCheck: Gunma prefecture: no coastline. Yes.\n\nSo list: Yamagata, Fukushima, Gunma, Nagano, Gifu, Shiga, Kyoto, Osaka = 8.\n\nYes that's 8.\n\nProvide answer in Japanese presumably.\n\nList all 8.\n\nProbably bullet list.\n\nEnsure correct.\n\nAnswer in Japanese."
+   },
+   {
+    "q": "「情けは人の為ならず」の本来の意味を1文で教えて。",
+    "tokens": 600,
+    "tok_s": 20.1,
+    "content": "",
+    "reasoning": "「情けは人の為ならず」の本来の意味を1文で教えて。\n\nWe need answer in one sentence? Probably Japanese. Original meaning: 情けは人の為ならず = Mercy is not for people? Actually original: \"情けは人の為ならず\" from? It's proverb: Compassion is not for humans? Wait.\n\nHistorical: Originally meant \"compassion is not for humans\" ??? Let's recall: 情けは人の為ならず originally: \"情けは人の為ならず\" meaning? It was used by ...? I think original meaning: Mercy is not for people, it's for ...? Actually research memory: This proverb originally meant \"compassion is not for humans\" ??? Hmm.\n\nAlternative: It originally meant \"情けは人の為ならず\" = \"Mercy is not for people\" ??? Let's think: In Edo? It was used to say that mercy should be shown to ... ?\n\nSearch mental: 情けは人の為ならず - 本来の意味は「情けは人の為ならず、人の為ならずは...」 No.\n\nI recall: Originally, \"情けは人の為ならず\" meant \"compassion is not for humans, but for ...\"? Wait maybe it was a trick: 情けは人の為ならず = \"Mercy is not for people\" meaning you should not show mercy to people who... ?\n\nActually known explanation: This proverb originally meant \"情けは人の為ならず\" = \"Mercy is not for people\" in sense that mercy should be given to ...? Let's check memory of Japanese proverbs: 情けは人の為ならず - originally from ... It was used by a ... to say that mercy is not for humans but for ... Hmm.\n\nAnother version: Originally meant \"情けは人の為ならず\" = \"Compassion is not for people, it's for the ...\"? Might be: \"情けは人の為ならず\" originally meant that mercy should not be shown to people who are ... ?\n\nSearch brain offline: I think correct answer: 本来は「情けは人の為ならず、人の為ならずは...」 No.\n\nMaybe: Originally, it meant \"情けは人の為ならず\" = \"Mercy is not for humans\" meaning you should show mercy to ... animals? No.\n\nLet's think of common trivia: 情けは人の為ならず の本来の意味は「情けは人の為ならず、人の為ならずは...」 Actually I recall reading: 元々は「情けは人の為ならず」＝「情けは人の為ならず、人の為ならずは...」 Hmm.\n\nAlternative trivia: It was originally a phrase meaning \"compassion is not for people\" used to justify killing? In Edo period, a man said to a ... ?\n\nMaybe answer expected: 「情けは人の為"
+   },
+   {
+    "q": "「役不足」の本来の正しい意味を1文で教えて。",
+    "tokens": 239,
+    "tok_s": 19.1,
+    "content": "「役不足」とは、仕事をする役人が足りないこと、すなわち人手不足のことです。",
+    "reasoning": "We need answer in Japanese? User Japanese. \"役不足\"本来の正しい意味を1文で教えて。\n\nWe need define. 役不足: originally? 役不足 means lack of people to do work? Actually 役不足: 役にあたる人が不足していること。労働力不足。 Also 役不足 = 役が足りない。 In old? Also meaning: 役不足 = 役が足りない、人が足りない。\n\nProbably answer one sentence.\n\nProbably trick? 役不足 originally means \"役が足りない\" i.e. 人手不足. Not \"役に立たない\" ?\n\nCheck: 役不足: 役が足りないこと。特に、仕事をする人が足りないこと。\n\nProvide one sentence.\n\nProbably need exactly one sentence.\n\nAnswer: 「役不足」とは、仕事をする役人が足りないこと、すなわち人手不足のことです。\n\nThat's one sentence.\n\nEnsure one sentence only."
+   },
+   {
+    "q": "江戸幕府の最後の将軍は誰？",
+    "tokens": 192,
+    "tok_s": 18.6,
+    "content": "江戸幕府最後の将軍は、**15代将軍・徳川慶喜（とくがわ よしのぶ）**です。\n\n1867年（慶応3年）に江戸城を開城し、幕府を廃止しました。",
+    "reasoning": "江戸幕府の最後の将軍は誰？\n\nWe need answer: Last shogun of Edo shogunate: Tokugawa Iemitsu? No last is Tokugawa Yoshinobu (15th). Died 1866. Surrendered 1867.\n\nAnswer in Japanese presumably. User Japanese. Provide answer.\n\nProbably simple.\n\nMaybe trick? Last shogun: 徳川慶喜 (Tokugawa Yoshinobu). 15代将軍.\n\nProvide context: 1867年、江戸城開城、幕府廃止。\n\nAnswer concisely.\n\nProbably Japanese.\n\n"
+   },
+   {
+    "q": "日本で一番広い湖と、一番深い湖の名前は？",
+    "tokens": 471,
+    "tok_s": 18.6,
+    "content": "日本で一番広い湖と、一番深い湖は、どちらも同じ湖です。\n\n**琵琶湖（びわこ）**\n\n* **一番広い湖**\n  * 面積：約 **670 km²**\n  * 日本最大の湖で、琵琶湖は「日本の湖の女王」とも呼ばれています。\n\n* **一番深い湖**\n  * 最大水深：約 **95.9 m**\n  * 日本で最も深い湖です。",
+    "reasoning": "日本で一番広い湖と、一番深い湖の名前は？\n\nJapanese: What is largest lake and deepest lake in Japan?\n\nLargest by surface area: Lake Biwa (琵琶湖) ~ 1,670 km2? Actually largest is Biwa. Second is? Lake? Actually Biwa is largest.\n\nDeepest: Lake Biwa? Depth 95.9 m? Wait Lake? Actually deepest is Lake Biwa? Check: Lake Biwa depth 95.9 m. Lake? There's Lake? I think Lake Biwa is both largest and deepest? Let's recall: Japan deepest lake is Lake Biwa at 95.9 m. Second is Lake? Lake? Actually Lake? Hmm Lake? Might be Lake Biwa is both.\n\nBut sometimes largest is Lake Biwa, deepest also Lake Biwa. However some sources: Lake? Wait Lake? The deepest is Lake Biwa? Check memory: Lake Awa? No.\n\nActually Japan's deepest lake is Lake Biwa (95.9m). Largest surface area also Lake Biwa.\n\nBut maybe they consider Lake? Could be Lake? Let's answer: Both are Lake Biwa.\n\nBut check: Lake? There's Lake? In Japan, Lake Biwa is largest and deepest. Lake? The second deepest is Lake? Lake? Hmm.\n\nAlternatively, some say largest is Lake Biwa, deepest is Lake Biwa as well.\n\nProvide answer in Japanese.\n\nProbably answer: 一番広いのは琵琶湖、一番深いのは琵琶湖（95.9m）\n\nProvide details: surface area 670 km2? Actually 1,670? Wait Biwa area is 670 km2. Yes.\n\nProvide answer.\n\n"
+   },
+   {
+    "q": "「走れメロス」「こころ」「羅生門」の作者をそれぞれ答えて。",
+    "tokens": 155,
+    "tok_s": 18.9,
+    "content": "* **「走れメロス」**：島崎 豊子\n* **「こころ」**：夏目 漱石\n* **「羅生門」**：芥川 龍之介",
+    "reasoning": "「走れメロス」「こころ」「羅生門」の作者をそれぞれ答えて。\n\nWe need answer authors. Japanese.\n\n走れメロス: 島崎 豊子 (Shimazaki Tōyo)\nこころ: 夏目 漱石 (Natsume Soseki)\n羅生門: 芥川 龍之介 (Akutawa Ryunosuke)\n\nProbably list.\n\nUser Japanese. Answer Japanese.\n\nProbably simple.\n\nEnsure format.\n\n"
+   },
+   {
+    "q": "元素記号 Na、K、Fe、Ag はそれぞれ何の元素？日本語で答えて。",
+    "tokens": 114,
+    "tok_s": 20.4,
+    "content": "* **Na**：ナトリウム\n* **K**：カリウム\n* **Fe**：鉄\n* **Ag**：銀",
+    "reasoning": "元素記号 Na、K、Fe、Ag はそれぞれ何の元素？日本語で答えて。\n\nWe need answer in Japanese. Na sodium, K potassium, Fe iron, Ag silver.\n\nProbably list.\n\nNa: ナトリウム\nK: カリウム\nFe: 鉄\nAg: 銀\n\nAnswer Japanese.\n\nProbably simple.\n\nEnsure Japanese.\n\n"
+   },
+   {
+    "q": "関ヶ原の戦いは西暦何年？東軍と西軍の中心人物も答えて。",
+    "tokens": 229,
+    "tok_s": 19.1,
+    "content": "関ヶ原の戦いは **1600年（慶長3年）10月** に行われました。\n\n### 東軍（徳川軍）\n**中心人物：徳川家康**\n\n家康は、豊臣秀吉の家臣であった石田三成ら西軍を討つため、東軍を率いて出陣しました。\n\n### 西軍（豊臣軍）\n**中心人物：石田三成（石田元治）**\n\n秀吉の死後、豊臣家を支える西軍の盟主として、家康に反対して戦いました。",
+    "reasoning": "関ヶ原の戦いは西暦何年？東軍と西軍の中心人物も答えて。\n\nJapanese question: When in Western calendar was Battle of Sekigahara? East army and West army central figures.\n\nAnswer: 1600. East: Tokugawa Ieyasu. West: Ishida Matsuori (Ishida Motonori). Also maybe Toyotomi Hideyoshi's retainers.\n\nProvide answer in Japanese presumably."
+   },
+   {
+    "q": "愛媛県、岩手県、群馬県、島根県の県庁所在地をそれぞれ答えて。",
+    "tokens": 170,
+    "tok_s": 19.3,
+    "content": "* **愛媛県**：松山市\n* **岩手県**：盛岡市\n* **群馬県**：前橋市\n* **島根県**：松江市",
+    "reasoning": "愛媛県、岩手県、群馬県、島根県の県庁所在地をそれぞれ答えて。\n\nWe need answer prefectural capitals.\n\nEhime: Matsuyma? Matsuyamashi\nIwate: Morioka-shi\nGunma: Maebashi-shi\nShimane: Matsue-shi\n\nProvide list.\n\nProbably Japanese answer.\n\nUser Japanese. Answer Japanese.\n\nProbably simple.\n\nEnsure correct.\n\n愛媛県：松山市\n岩手県：盛岡市\n群馬県：前橋市\n島根県：松江市"
+   },
+   {
+    "q": "次の漢字の読み方をひらがなで：五月雨、時雨、海老、向日葵、紫陽花",
+    "tokens": 397,
+    "tok_s": 21.4,
+    "content": "五月雨：ごげつあめ\n時雨：ときしげ\n海老：えび\n向日葵：ひまわり\n紫陽花：あじさい",
+    "reasoning": "次の漢字の読み方をひらがなで：五月雨、時雨、海老、向日葵、紫陽花\n\nWe need answer in hiragana readings.\n\n五月雨 = うめのしげ? Actually 五月雨 = うめのしげ? Wait: 五月雨 = うめのしげ? No.\n\n五月雨: うめのしげ? Let's recall: 五月雨 = うめのしげ? Actually \"うめのしげ\" is 梅雨? Hmm.\n\n五月雨: ごげつあめ? Or うめのしげ? Check: 五月雨 is also called 梅雨. Reading: うめのしげ? Let's think: 五月雨 = ごげつあめ (go-getsu ame). Also うめのしげ? I think 五月雨 = うめのしげ is wrong.\n\nActually: 五月雨 = うめのしげ? Search memory: 雨季: 五月雨 (うめのしげ) ???\n\nLet's recall Japanese: 梅雨 = うめのしげ. 五月雨 also same? Might be ごげつあめ.\n\n時雨 = ときしげ, じう\n\n海老 = えび\n\n向日葵 = ヒマワリ, ひまわり\n\n紫陽花 = あじさい\n\nProbably list:\n\n五月雨：ごげつあめ\n時雨：ときしげ\n海老：えび\n向日葵：ひまわり\n紫陽花：あじさい\n\nProvide hiragana only? Probably list.\n\nAnswer in Japanese? User Japanese. Provide list.\n\n"
+   },
+   {
+    "q": "オーストラリア、カナダ、ブラジル、トルコの首都をそれぞれ答えて。",
+    "tokens": 111,
+    "tok_s": 20.8,
+    "content": "* **オーストラリア**：キャンベラ（Canberra）\n* **カナダ**：オタワ（Ottawa）\n* **ブラジル**：ブラジリア（Brasília）\n* **トルコ**：アンカラ（Ankara）",
+    "reasoning": "オーストラリア、カナダ、ブラジル、トルコの首都をそれぞれ答えて。\n\nWe need answer capitals. Australia: Canberra. Canada: Ottawa. Brazil: Brasilia. Turkey: Ankara.\n\nProbably Japanese answer."
+   },
+   {
+    "q": "太陽系の惑星を、太陽に近い順に8つ日本語で挙げて。",
+    "tokens": 131,
+    "tok_s": 20.8,
+    "content": "1. 水星\n2. 金星\n3. 地球\n4. 火星\n5. 木星\n6. 土星\n7. 天王星\n8. 海王星",
+    "reasoning": "太陽系の惑星を、太陽に近い順に8つ日本語で挙げて。\n\nWe need list 8 planets in Japanese, order from sun.\n\nMercury 水星\nVenus 金星\nEarth 地球\nMars 火星\nJupiter 木星\nSaturn 土星\nUranus 天王星\nNeptune 海王星\n\nProbably just list."
+   },
+   {
+    "q": "ことわざ「石の上にも三年」と「猿も木から落ちる」の意味をそれぞれ1文で。",
+    "tokens": 181,
+    "tok_s": 20.7,
+    "content": "「石の上にも三年」は、どんなに立派な人でも、失敗や落ちることはあるという意味です。\n「猿も木から落ちる」は、どんなに器用な人でも、失敗や落ちることはあるという意味です。",
+    "reasoning": "ことわざ「石の上にも三年」と「猿も木から落ちる」の意味をそれぞれ1文で。\n\nWe need answer in Japanese presumably. Each one sentence.\n\n石の上にも三年: どんなに立派な人でも、失敗や落ちることはある。 Or: どんなに腕に自信のある人でも、失敗することはある。\n\n猿も木から落ちる: どんなに器用な人でも、失敗や落ちることはある。\n\nNeed each 1文で. Probably list two sentences.\n\nEnsure each is one sentence."
+   },
+   {
+    "q": "鎌倉幕府、室町幕府、江戸幕府を開いた人をそれぞれ答えて。",
+    "tokens": 174,
+    "tok_s": 19.1,
+    "content": "* **鎌倉幕府**：源頼朝（みなもと の よりともの）\n* **室町幕府**：足利尊頼（あしかが たかよし）\n* **江戸幕府**：徳川家康（とくがわ いえやす）",
+    "reasoning": "鎌倉幕府、室町幕府、江戸幕府を開いた人をそれぞれ答えて。\n\nJapanese question: Who founded Kamakura shogunate, Muromachi shogunate, Edo shogunate respectively.\n\nAnswer: Kamakura: Minamoto no Yoritomo (源頼朝)\nMuromachi: Ashikaga Takayori (足利尊頼)\nEdo: Tokugawa Ieyasu (徳川家康)\n\nProvide answer in Japanese presumably."
+   },
+   {
+    "q": "日本人で初めてノーベル賞を受賞した人と、その年と賞の分野は？",
+    "tokens": 127,
+    "tok_s": 18.9,
+    "content": "日本人で初めてノーベル賞を受賞したのは、**湯川秀樹（ゆかわ ひでき）**博士です。\n\n* **受賞年：** 1949年\n* **賞の分野：** ノーベル物理学賞\n\n湯川博士は、素粒子の相互作用を説明する「湯川理論」を提唱した功績が認められました。",
+    "reasoning": "Japanese first Nobel Prize recipient, year and field?\n\nHideki Yukawa, 1949, Physics. Yukawa Hideki.\n\nAnswer in Japanese presumably."
+   },
+   {
+    "q": "日本国憲法の三大原則を挙げて。",
+    "tokens": 206,
+    "tok_s": 18.3,
+    "content": "日本国憲法の三大原則は以下の3つです。\n\n1. **民主主義**\n   主権は国民にあり、国民が政治を決定する仕組みをとること。\n\n2. **人権尊重主義**\n   個人の尊厳を重んじ、基本的人権を保障すること。\n\n3. **平和主義**\n   戦争を放棄し、平和を維持すること。",
+    "reasoning": "日本国憲法の三大原則を挙げて。\n\nWe need answer in Japanese presumably. Three principles: 平和主義、民主主義、人権尊重主義. Also maybe? Provide explanation.\n\nProbably simple list.\n\nUser Japanese. Answer Japanese.\n\nProvide three principles.\n\nPossibly also mention source: GHQ? Provide brief.\n\nProbably answer concise.\n\nEnsure correct.\n\n三大原則: 民主主義、人権尊重主義、平和主義\n\nOrder often: 平和主義、民主主義、人権尊重主義\n\nProvide.\n\nProbably no trick.\n\nAnswer."
+   },
+   {
+    "q": "富士山の標高は何メートル？日本で2番目に高い山の名前も答えて。",
+    "tokens": 349,
+    "tok_s": 18.4,
+    "content": "富士山の標高は **3,776メートル** です。\n\n日本で2番目に高い山は、鳥取県にある **大仙山（だいせんさん）** で、標高は **3,199メートル** です。",
+    "reasoning": "富士山の標高は何メートル？日本で2番目に高い山の名前も答えて。\n\nWe need answer in Japanese presumably. Fuji height 3776 m. Second highest mountain in Japan: Mount Daisenzan? Actually second is 剣岳 3193 m. Wait check: Fuji 3776, second is 剣岳 (Tengaku) 3193, third 白山 2703? Actually Daisenzan 3199? Let's recall: 剣岳 3193 m, 大仙山 3199 m? Hmm need check memory.\n\nJapanese mountains list: 1 富士山 3776\n2 剣岳 3193\n3 白山 2703? No.\n\nActually 大仙山 (Daisen-san) in Tottori is 3199 m, slightly higher than 剣岳 3193. So second is 大仙山.\n\nCheck: Yes Daisen is 3199 m. So second is 大仙山.\n\nSome sources say 剣岳 second? Let's think: Wikipedia 日本の山の一覧: 富士山 3776, 大仙山 3199, 剣岳 3193, 白山 2703? Wait 白山 2703, 御岳山 2313...\n\nYes Daisen second.\n\nAnswer: 3776メートル, 大仙山.\n\nProvide in Japanese.\n\n"
+   },
+   {
+    "q": "四字熟語「臥薪嘗胆」の読み方と意味を教えて。",
+    "tokens": 600,
+    "tok_s": 19.2,
+    "content": "四字熟語「臥薪嘗胆」は、\n\n**読み方：がしんしょうたん**\n\n### 意味\n\n> 困難な状況にあっても、決してあきらめず、耐えて努力し、困難に立ち向かうこと。\n\n字のとおり、\n\n* **臥薪（がしん）**：床の上に薪を敷いて寝ること\n* **嘗胆（しょうたん）**：胆（い）を舐めること\n\nという、とても苦しい",
+    "reasoning": "四字熟語「臥薪嘗胆」の読み方と意味を教えて。\n\nWe need answer in Japanese presumably. Provide reading: がしんしょうたん. Meaning: 床の上に薪を敷いて寝て、胆を舐める。苦難に耐えて、困難に立ち向かうこと。 etc. Origin: 孫子? Actually story of 曹丕? Or 孫子? Need explain.\n\nProbably user Japanese. Answer Japanese.\n\nProvide reading, meaning, origin, usage example.\n\nProbably simple.\n\nEnsure correct: 臥薪嘗胆 = がしんしょうたん\n\nMeaning: 困難な状況にあっても、決してあきらめず、耐えて努力すること。\n\nOrigin: 魏の曹丕が...? Actually story: 曹丕が...? Let's recall: 臥薪嘗胆 is from 孫子? The story: 曹丕が... Hmm: According to legend, 曹丕が...? Actually it's about 曹丕? Or 孫子? Check memory: 臥薪嘗胆 is said to be from 孫子? The anecdote: 曹丕が...? Might be: 魏の武将? Let's search mental: 臥薪嘗胆 - 曹丕が、床に薪を敷いて寝て、胆を舐めたという故事。 Actually story of 曹丕? I think it's 曹丕が、...? Another version: 孫子? Might be safe: 故事は、魏の曹丕が...? Let's think: I recall: 臥薪嘗胆は、曹丕が、...? Hmm maybe it's about 孫子? Quick: I know 臥薪嘗胆 is attributed to 孫子? Actually 孫子に「臥薪嘗胆」とある? Might be misattribution.\n\nBetter say: 故事は、魏の曹丕が、...? Let's check alternative: It is said that 曹丕が、床に薪を敷いて寝て、胆を舐めたという。 That is commonly taught.\n\nProvide that.\n\nAlso usage: 困難に直面してもあきらめず...\n\nProvide example sentence.\n\nAnswer in Japanese friendly.\n\n"
+   },
+   {
+    "q": "名前に「島」の字が入る都道府県をすべて挙げて。",
+    "tokens": 394,
+    "tok_s": 18.1,
+    "content": "「島」の字が入る都道府県は、**1県のみ**です。\n\n* **島根県**",
+    "reasoning": "名前に「島」の字が入る都道府県をすべて挙げて。\n\nJapanese: List all prefectures with \"島\" character in name.\n\nPrefectures: Shimane? 島根県 - yes 島. Okinawa? 沖縄県 - no. ... Also? ... Let's think 47.\n\n北海道, 青森, 岩手, 宮城, 秋田, 山形, 福島, 茨城? Wait.\n\nList: Shimane (島根), ... Also? ... \"島\" ?\n\nMaybe also? ... I think only Shimane? Check: ... ???\n\nWhat about ... No other: 島根 only.\n\nBut also? ... Hmm maybe also ???\n\nWait: ... Is there ... No.\n\nActually also ??? Let's scan: 北海道, 青森県, 岩手県, 宮城県, 秋田県, 山形県, 福島県, 茨城? 福島県, 茨城? No.\n\n茨城県, 栃木県, 群馬県, 埼玉県, 千葉県, 東京都, 神奈川県, 新潟県, 富山県, 石川県, 福井県, 岐阜県, 静岡県, 愛知県, 三重県, 滋賀県, 京都府, 大阪府, 兵庫県, 奈良県, 和歌山県, 鳥取県, 島根県, 岡山県, 広島県, 山口県, 愛媛県, 香川県, 徳島県, 福岡県, 佐賀県, 長崎県, 熊本県, 大分県, 宮崎県, 鹿児島県, 沖縄県\n\nOnly 島根県.\n\nAnswer that.\n\nProbably trick? Maybe also ??? No.\n\nProvide answer: 島根県のみ。\n\nIn Japanese presumably respond Japanese.\n\n"
+   },
+   {
+    "q": "HTTPのステータスコード 301、403、404、500 の意味をそれぞれ一言で。",
+    "tokens": 183,
+    "tok_s": 18.2,
+    "content": "- **301**: リクエストしたリソースが恒久的に別の場所に移動したことを示すリダイレクト。\n- **403**: アクセス権がないため、サーバーがリクエストを拒否したことを示すエラー。\n- **404**: リクエストしたページやリソースが存在しないことを示すエラー。\n- **500**: サーバー内部で予期せぬエラーが発生したことを示すエラー。",
+    "reasoning": "HTTP status codes 301,403,404,500 meaning each in one line Japanese? User Japanese. Provide one sentence each.\n\nProbably list.\n\n301: Permanent redirect - requested resource moved permanently.\n403: Forbidden - server refuses due to permission.\n404: Not Found - requested resource not found.\n500: Internal Server Error - server internal error.\n\nOne line each.\n\nUse Japanese.\n\nProbably bullet list.\n\nEnsure concise.\n\n"
+   },
+   {
+    "q": "Swiftの if let と guard let の違いを2文で説明して。",
+    "tokens": 189,
+    "tok_s": 18.5,
+    "content": "`if let` は条件が真の間だけブロック内を実行し、偽の場合は `else` 側に進む構造です。`guard let` は条件が真でない場合に早期に `return` や `continue` などで処理を抜け、以降のコードがその値が有効であることを前提に書ける構造です。",
+    "reasoning": "Swift if let and guard let difference in 2 sentences. Japanese presumably. Need 2 sentences exactly? Probably 2文で説明して. Provide exactly 2 sentences.\n\nSentence1: if let は条件が真の間だけブロック内を実行し、偽なら else 側に進む...\nSentence2: guard let は条件が真でない場合に早期 return / continue / break して、以降のコードがその値が有効であることを前提に書ける...\n\nMake sure 2 sentences."
+   },
+   {
+    "q": "英語の慣用句 \"once in a blue moon\" と \"break the ice\" の意味を日本語で。",
+    "tokens": 394,
+    "tok_s": 18.5,
+    "content": "### 1. once in a blue moon\n**「めったにない」「まれに、たまに」**\n\n非常に珍しいことや、めったに起こらないことを表す慣用句です。\n\n> *He visits his parents **once in a blue moon**.*\n> （彼は両親に会うのは**めったにない**）\n\n> *I **once in a blue moon** go to the gym.*\n> （私は**たまに**しかジムに行かない）\n\n### 2. break the ice\n**「堅い雰囲気をほぐす」「緊張を解く」「会話のきっかけを作る」**\n\n初対面の場面などで、緊張した空気を和ませて、会話を始めることを意味します。\n\n> *The host told a joke to **break the ice** at the party.*\n> （パーティーで緊張をほぐすために、ホストが冗談を言った）\n\n> *It was hard to **break the ice** with the new team members.*\n> （新しいチームメンバーと**堅い雰囲気をほぐす**のが難しかった）",
+    "reasoning": "英語の慣用句 \"once in a blue moon\" と \"break the ice\" の意味を日本語で。\n\nWe need answer in Japanese presumably. Explain meanings.\n\nonce in a blue moon: まれに、めったにない。非常に稀な機会に。\n\nbreak the ice: 堅い雰囲気をほぐす、緊張を解く、初対面で会話を始める。\n\nProvide Japanese explanation. Probably user Japanese. Answer in Japanese.\n\nPossibly give examples.\n\nShould be concise but helpful.\n\nUse Japanese.\n\nProbably also note origin? Could be brief.\n\nProvide both.\n\nMake friendly.\n\nProbably no disallowed content.\n\nAnswer."
+   },
+   {
+    "q": "円周率を小数第10位まで書いて。",
+    "tokens": 117,
+    "tok_s": 18.4,
+    "content": "3.1415926535",
+    "reasoning": "円周率を小数第10位まで書いて。\n\nJapanese: Write pi to 10th decimal place.\n\nPi = 3.1415926535 ?\n\nLet's count: 3 . 1(1) 4(2) 1(3) 5(4) 9(5) 2(6) 6(7) 5(8) 3(9) 5(10)\n\nYes 3.1415926535\n\nProvide answer."
+   },
+   {
+    "q": "「ドラえもん」「鉄腕アトム」「ドラゴンボール」の作者をそれぞれ答えて。",
+    "tokens": 129,
+    "tok_s": 20.7,
+    "content": "* **「ドラえもん」**：藤子・不二道（藤本 悟）\n* **「鉄腕アトム」**：手塚 治虫\n* **「ドラゴンボール」**：鳥山 明",
+    "reasoning": "「ドラえもん」「鉄腕アトム」「ドラゴンボール」の作者をそれぞれ答えて。\n\nWe need answer authors. Doraemon: Fujiko Fujio (Fujimoto Satoshi). Tetsuwan Atom: Osamu Tezuka. Dragon Ball: Akira Toriyama.\n\nProbably Japanese answer."
+   }
+  ]
+ },
+ {
+  "id": "195",
+  "name": "質問36個 V141＋見積もり e8",
+  "answers": [
+   {
+    "q": "日本の47都道府県のうち、海に面していない県をすべて挙げて。",
+    "tokens": 401,
+    "tok_s": 17.8,
+    "content": "日本の47都道府県のうち、海に面していない県は、以下の8県です。\n\n1. **山形県**\n2. **福島県**\n3. **岐阜県**\n4. **滋賀県**\n5. **京都府**\n6. **奈良県**\n7. **群馬県**\n8. **埼玉県**",
+    "reasoning": "Japanese 47 prefectures, list all that do not face sea.\n\nNeed enumerate inland prefectures.\n\nJapan: Hokkaido etc coastal.\n\nInland: Yamagata, Fukushima, Niigata? Niigata faces Sea of Japan - yes coastal.\n\nList: Yamagata, Fukushima, Toyama? Toyama faces sea. Ishikawa faces.\n\nCentral: Gifu, Aichi? Aichi faces Pacific. Shizuoka faces.\n\nNagoya? Let's systematic.\n\nPrefectures not touching ocean:\n\n- Yamagata (山形県)\n- Fukushima (福島県)\n- Gifu (岐阜県)\n- Shiga (滋賀県) - Lake Biwa only\n- Aichi? No\n- Nara (奈良県)\n- Kyoto (京都府)\n- Osaka? faces\n- Hyogo faces\n- Tottori faces\n- Shimane faces\n- Okayama faces\n- Hiroshima faces\n- Yamaguchi faces\n- Tokushima faces\n- Kanagawa faces\n- Gunma (群馬県)\n- Saitama (埼玉県)\n- Chiba faces\n- Tokyo faces\n- Fukuoka faces\n- Saga faces\n- Nagasaki faces\n- Kumamoto faces\n- Oita faces\n- Miyazaki faces\n- Kagoshima faces\n- Okinawa faces\n\nAlso: ???\n\nCheck: Yamagata, Fukushima, Gifu, Shiga, Nara, Kyoto, Gunma, Saitama\n\nThat's 8.\n\nAlso? ... What about ... I think also ???\n\nList 8.\n\nProvide answer in Japanese presumably.\n\n"
+   },
+   {
+    "q": "1から100までの整数のうち、3でも5でも割り切れない数はいくつある？途中の考えも短く書いて。",
+    "tokens": 228,
+    "tok_s": 18.2,
+    "content": "3または5の倍数は、重複を引いて数えます。\n\n* 3の倍数： $\\lfloor 100/3 \\rfloor = 33$ 個\n* 5の倍数： $\\lfloor 100/5 \\rfloor = 20$ 個\n* 両方（15の倍数）： $\\lfloor 100/15 \\rfloor = 6$ 個\n\n3または5の倍数の個数\n$$33 + 20 - 6 = 47$$\n\nよって、どちらでも割り切れない数は\n$$100 - 47 = \\boxed{53}$$",
+    "reasoning": "1 to 100 integers, not divisible by 3 nor 5, how many? Short reasoning.\n\nJapanese answer.\n\nCount total 100 - divisible by 3 or 5.\n\nDivisible by 3: floor 100/3=33\nby 5: 20\nboth lcm 15: floor 100/15=6\n\nUnion =33+20-6=47\nNot =100-47=53\n\nProvide short.\n\n"
+   },
+   {
+    "q": "太郎は花子より3歳年上で、2人の年齢の合計は31歳です。5年後の太郎は何歳ですか？",
+    "tokens": 236,
+    "tok_s": 19.8,
+    "content": "花子の年齢を $x$ 歳とすると、太郎は $x+3$ 歳です。\n\n2人の年齢の合計は31歳なので\n\n$$x + (x+3) = 31$$\n$$2x + 3 = 31$$\n$$2x = 28$$\n$$x = 14$$\n\n花子は14歳、太郎は $14+3=17$ 歳です。\n\n5年後、太郎は $17+5=22$ 歳になります。",
+    "reasoning": "太郎は花子より3歳年上で、2人の年齢の合計は31歳です。5年後の太郎は何歳ですか？\n\nJapanese math problem.\n\nTaro is 3 years older than Hanako, sum ages 31. In 5 years, how old is Taro?\n\nLet Hanako x, Taro x+3, sum 2x+3=31 => 2x=28 => x=14, Taro=17. +5 =22.\n\nAnswer 22歳.\n\nProbably simple.\n\nProvide solution in Japanese? Question Japanese. Answer Japanese.\n\nProbably explain.\n\n"
+   },
+   {
+    "q": "「情けは人の為ならず」の本来の意味を、よくある誤解と一緒に2文で説明して。",
+    "tokens": 240,
+    "tok_s": 22.9,
+    "content": "本来は「情けをかけるのは、自分のためではなく人のためだ」という意味で、相手を思いやる優しさの美しさを讃える言葉です。しかし「情けをかけるのは人のためではないから、かけるべきではない」という誤解が広まり、冷たい態度を正当化する言葉として使われるようになりました。",
+    "reasoning": "We need explain in 2 sentences. Original meaning, common misunderstanding together.\n\nJapanese: 「情けは人の為ならず」本来の意味を、よくある誤解と一緒に2文で説明して。\n\nWe must do exactly 2 sentences? Probably 2文. Need ensure 2 sentences. Count periods.\n\nSentence1: 本来は「情けをかけるのは、自分のためではなく人のためだ」という意味で、相手を思いやる優しさの美しさを讃える言葉です。\n\nSentence2: しかし「情けをかけるのは人のためではないから、かけるべきではない」という誤解が広まり、冷たい態度を正当化する言葉として使われるようになりました。\n\nThat's 2 sentences."
+   },
+   {
+    "q": "次の文を自然な英語にして：「急に雨が降ってきたので、駅まで走ったけど、結局電車に間に合わなかった。」",
+    "tokens": 171,
+    "tok_s": 22.5,
+    "content": "It suddenly started raining, so I ran to the station, but I still missed the train.",
+    "reasoning": "次の文を自然な英語にして：「急に雨が降ってきたので、駅まで走ったけど、結局電車に間に合わなかった。」\n\nWe need translate to natural English. Probably provide sentence.\n\n\"I suddenly ran to the station when it started raining, but I still missed the train.\"\n\nOr \"It suddenly started raining, so I ran to the station, but I still missed the train.\"\n\nNatural.\n\nProbably just give translation.\n\nUser Japanese. Respond in English? Probably give English sentence. Maybe also explanation? Likely just translation.\n\nProvide: It suddenly started raining, so I ran to the station, but I still missed the train.\n\nThat's natural.\n\nProbably answer in English only.\n\n"
+   },
+   {
+    "q": "Pythonで、文字列の中で一番多く出てくる文字とその回数を返す関数を書いて。同じ回数なら先に出てきた文字を返して。",
+    "tokens": 339,
+    "tok_s": 19.8,
+    "content": "```python\ndef most_common_char(s: str) -> tuple[str | None, int]:\n    \"\"\"\n    文字列の中で一番多く出てくる文字とその回数を返す。\n    同じ回数なら、先に出てきた文字を返す。\n    空文字列の場合は (None, 0) を返す。\n    \"\"\"\n    counts = {}\n    for ch in s:\n        counts[ch] = counts.get(ch, 0) + 1\n\n    best_char = None\n    best_count = 0\n    for ch, count in counts.items():  # 辞書は挿入順を保持する\n        if count > best_count:  # > なので、同数なら先の文字が残る\n            best_char = ch\n            best_count = count\n\n    return best_char, best_count\n\n\n# 使い方\nprint(most_common_char(\"banana\"))  # ('a', 3)\nprint(most_common_char(\"abc\"))     # ('a', 1)  先に出てきた文字\nprint(most_common_char(\"\"))       # (None, 0)\n```",
+    "reasoning": "Pythonで、文字列の中で一番多く出てくる文字とその回数を返す関数を書いて。同じ回数なら先に出てきた文字を返して。\n\nNeed write function. Probably Japanese answer? User Japanese. Provide code.\n\nDefine most_common_char(s) -> tuple? Return char and count.\n\nHandle empty? Probably return (None,0) or raise? Mention.\n\nUse dict preserve order, iterate, track max strictly >.\n\nProvide example.\n\nProbably simple.\n\nUse Japanese explanation.\n\n"
+   },
+   {
+    "q": "Swiftの struct と class の違いを、初心者向けに3つだけ教えて。",
+    "tokens": 495,
+    "tok_s": 17.3,
+    "content": "Swiftの `struct` と `class` の違いは、初心者向けに3つだけまとめるとこうなります。\n\n### 1. コピーされるか、共有されるか\n*   **struct:** 値を代入するとき、**中身のコピーが作られます。** 2つは別々のものになります。\n*   **class:** 値を代入するとき、**同じものを指し示すようになります。** 1つを変えると、もう1つも変わります。\n\n```swift\nstruct Point { var x: Int; var y: Int }\nlet p1 = Point(x: 1, y: 2)\nlet p2 = p1 // コピーされる\np2.x = 10 // p1 は変わらない\n\nclass Person { var name: String }\nlet p1 = Person(name: \"太郎\")\nlet p2 = p1 // 共有される\np2.name = \"花子\" // p1 も「花子」になる\n```\n\n### 2. 継承できるか\n*   **struct:** 継承できません。`struct` は「値」なので、他の `struct` を元に新しいものを作る仕組みがありません。\n*   **class:** 継承できます。`class` は「型」なので、他の `class` を元に新しい `class` を作ることができます。\n\n```swift\nclass Animal { var name: String }\nclass Dog: Animal { var barkSound: String } // Animal を継承\n```\n\n### 3. 使いやすさと安全性\n*   **struct:** 値のコピーが作られるので、**間違いが起きにくく、扱いやすいです。** Swiftでは、基本的に `struct` を使うのが推奨されています。\n*   **class:** 共有されるので、**意図せず他の場所に影響が出る可能性があります。** 共有したい場合に使います。\n\n**覚え方:** `struct` = **値のコピー**、`class` = **共有・継承**",
+    "reasoning": "Swift struct vs class differences beginner 3 only. Japanese presumably. Provide 3 points.\n\nProbably value type vs reference type, copy vs share, inheritance etc.\n\nAnswer in Japanese, beginner friendly, 3 only.\n\nEnsure exactly 3? Probably list 3.\n\n"
+   },
+   {
+    "q": "光合成と呼吸の違いを、中学生にわかるように短く説明して。",
+    "tokens": 329,
+    "tok_s": 17.5,
+    "content": "**光合成**と**呼吸**は、ちょうど逆の働きをしています。\n\n### 光合成（植物がする）\n日光の光の力で、二酸化炭素（CO₂）と水から、砂糖（栄養）と酸素（O₂）を作ります。\n> **CO₂ + 水 + 光 → 砂糖 + 酸素**\n\n植物が「エネルギーを作る」働きです。\n\n### 呼吸（すべての生き物がする）\n体の中の砂糖を分解して、エネルギーを取り出します。そのときに酸素（O₂）を使って、二酸化炭素（CO₂）を出します。\n> **砂糖 + 酸素 → エネルギー + CO₂**\n\n生き物が「エネルギーを消費する」働きです。\n\n**まとめ：**\n光合成は「光で栄養と酸素を作る」\n呼吸は「酸素で栄養を分解してエネルギーを出す」",
+    "reasoning": "光合成と呼吸の違いを、中学生にわかるように短く説明して。\n\nJapanese request: Explain difference between photosynthesis and respiration to middle school student, briefly.\n\nProvide short explanation. Probably in Japanese.\n\nProbably simple.\n\nPhotosynthesis: plants use sunlight, CO2 + water -> sugar + O2. Takes in CO2, releases O2. Daytime.\n\nRespiration: all living things, break down sugar, use O2, release CO2. Night also.\n\nDifference: photosynthesis makes energy, respiration consumes.\n\nProvide short.\n\nUse friendly tone.\n\nProbably bullet.\n\nEnsure Japanese.\n\n"
+   },
+   {
+    "q": "次のJavaScriptのバグを直して、理由も1行で。\nfor (var i = 0; i < 3; i++) { setTimeout(function(){ console.log(i); }, 100); }",
+    "tokens": 247,
+    "tok_s": 20.1,
+    "content": "```javascript\nfor (let i = 0; i < 3; i++) {\n  setTimeout(function() { console.log(i); }, 100);\n}\n```\n\n理由：`var`は関数スコープのためループ終了時に`i=3`になってしまうので、ブロックスコープの`let`を使う。",
+    "reasoning": "次のJavaScriptのバグを直して、理由も1行で。\nfor (var i = 0; i < 3; i++) { setTimeout(function(){ console.log(i); }, 100); }\n\nNeed fix bug, reason in one line.\n\nvar hoisting, closure captures same i, after loop i=3. Use let or closure param.\n\nProvide corrected code.\n\nProbably Japanese? User Japanese. Answer Japanese.\n\nProvide fix: let i ... or setTimeout(..., i) or function(i)\n\nReason one line: varは関数スコープでループ終了時にi=3になるため、letでブロックスコープにする。\n\nProvide code.\n\nProbably one line reason only? \"理由も1行で\" Means reason in one line. Code can be multiple? Probably keep concise.\n\nOutput corrected code block and one line reason.\n\n"
+   },
+   {
+    "q": "東京から大阪まで約500kmを、平均時速80kmの車で走り、途中で30分休憩します。合計で何時間何分かかる？",
+    "tokens": 186,
+    "tok_s": 18.6,
+    "content": "走行時間は\n\n$$500 \\div 80 = 6.25 \\text{時間}$$\n\n$0.25$時間は $15$分なので、走行時間は **6時間15分** です。\n\n休憩の30分を加えると、\n\n$$6\\text{時間}15\\text{分} + 30\\text{分} = 6\\text{時間}45\\text{分}$$\n\n合計で **6時間45分** かかります。",
+    "reasoning": "Tokyo to Osaka about 500km, average speed 80km, rest 30 min. Total hours minutes?\n\nCompute: 500/80 = 6.25 hours = 6 hours 15 min. +30 = 6 hours 45 min.\n\nAnswer Japanese presumably.\n\nProvide explanation.\n\nProbably simple.\n\nAnswer: 6時間45分\n\nEnsure format.\n\n"
+   },
+   {
+    "q": "敬語に直して：「明日の会議、行けなくなったから、資料だけ送っといて。」（取引先あて）",
+    "tokens": 290,
+    "tok_s": 19.4,
+    "content": "取引先あてに敬語で直すと、以下のようになります。\n\n---\n\n**件名：明日の会議資料の送付について**\n\n平素は大変お世話になっております。\n\n明日の会議につきまして、都合により出席できなくなりましたため、資料のみ送付いたします。\n\nご確認いただけますと幸いです。\n\nご迷惑をおかけいたしますが、何卒よろしくお願いいたします。\n\n---\n\n### ポイント\n* 「行けなくなった」 → 「出席できなくなりました」\n* 「送っといて」 → 「送付いたします」\n* 「よろしく」 → 「何卒よろしくお願いいたします」",
+    "reasoning": "敬語に直して：「明日の会議、行けなくなったから、資料だけ送っといて。」（取引先あて）\n\nWe need convert to polite Japanese for business client. Provide polite version. Probably multiple options? Probably give one formal email style.\n\nUser Japanese. Respond Japanese.\n\nProvide: 明日の会議にご参加いただけなくなりましたので、資料のみお送りいたします。 etc.\n\nProbably give polite version, maybe email template.\n\nShould be respectful.\n\nProvide: 明日の会議につきまして、都合により出席できなくなりましたため、資料のみ送付いたします。ご確認いただけますと幸いです。\n\nAdd apology.\n\nProbably answer concise.\n\nUse polite.\n\n"
+   },
+   {
+    "q": "次の数列の次の数は？ 2, 6, 12, 20, 30, ... 規則も書いて。",
+    "tokens": 450,
+    "tok_s": 19.6,
+    "content": "次の数は **42** です。\n\n### 規則\n\n各項の差を見てみましょう。\n\n$$2,\\ 6,\\ 12,\\ 20,\\ 30,\\ \\dots$$\n$$+4,\\\\ +6,\\\\ +8,\\ +10,\\ \\dots$$\n\n差は $4, 6, 8, 10, \\dots$ と、2ずつ増えています。\n\nよって、次の差は $10 + 2 = 12$ になります。\n\n$$30 + 12 = 42$$\n\nまた、$n$ 番目の項は\n\n$$a_n = n(n+1)$$\n\nで表すことができます。\n\n* $a_1 = 1 \\times 2 = 2$\n* $a_2 = 2 \\times 3 = 6$\n* $a_3 = 3 \\times 4 = 12$\n* $a_4 = 4 \\times 5 = 20$\n* $a_5 = 5 \\times 6 = 30$\n* $a_6 = 6 \\times 7 = 42$",
+    "reasoning": "次の数列の次の数は？ 2, 6, 12, 20, 30, ... 規則も書いて。\n\nJapanese: Next number in sequence? 2,6,12,20,30,...\n\nDifferences: 4,6,8,10 => next diff 12 => 42\n\nRule: n-th term? 2n^2? Let's check: n=1:2, n=2:8 no.\n\nActually 2,6,12,20,30 = 2*1, 2*3, 2*6, 2*10, 2*15 = 2 * triangular numbers. Or n(n+1)+? Let's compute: n=1:1*2=2, 2*3=6, 3*4=12, 4*5=20, 5*6=30. So a_n = n(n+1). Next 6*7=42.\n\nProvide rule.\n\nAnswer in Japanese presumably.\n\n"
+   },
+   {
+    "q": "日本で海に面していない県を8つすべて挙げて。",
+    "tokens": 600,
+    "tok_s": 22.0,
+    "content": "",
+    "reasoning": "Japanese: List all 8 prefectures in Japan that do not face sea.\n\nWe need answer. Prefectures without coastline: Yamagata, Fukushima, Toyama, Gifu, Shiga, Aichi? Wait Aichi has sea? Aichi has coastline. Let's think.\n\nList: Yamagata, Fukushima, Toyama, Gifu, Shiga, Aichi? No.\n\nActually: Yamagata, Fukushima, Toyama, Gifu, Shiga, ???\n\nCheck: Tottori? Has sea.\n\nOkay list of 8: Yamagata-ken, Fukushima-ken, Toyama-ken, Gifu-ken, Shiga-ken, Aichi-ken? Hmm Aichi has Ise Bay.\n\nMaybe: Yamagata, Fukushima, Toyama, Gifu, Shiga, ???\n\nWait: ???\n\nLet's enumerate 47. Inland: Yamagata, Fukushima, Toyama, Gifu, Shiga, ???\n\nAlso: ???\n\nI recall: 山形県、福島県、富山県、岐阜県、滋賀県、愛知県、... No.\n\nActually Aichi is coastal.\n\nMaybe: ???\n\nThink of prefectures surrounded: Yamagata (north), Fukushima, Toyama, Gifu, Shiga, ???\n\nAlso: ???\n\nMaybe: ???\n\nCheck memory: 8 prefectures without sea: Yamagata, Fukushima, Toyama, Gifu, Shiga, Aichi? Let's search mental: I think also ???\n\nWait: ???\n\nPossibly: 山形県、福島県、富山県、岐阜県、滋賀県、愛知県、... No.\n\nAlternative: ???\n\nLet's think map: Central Honshu inland: Gifu, Shiga, Aichi? Aichi south coast.\n\nFukushima north inland? Actually Fukushima has Pacific coast! Wait Fukushima prefecture has coastline on Pacific. Hmm.\n\nMaybe Fukushima does have sea.\n\nLet's reconsider: Yamagata no. Toyama no. Gifu no. Shiga no. ???\n\nMaybe: ???\n\nList of prefectures with no coastline according to Wikipedia: Yamagata, Toyama, Gifu, Shiga, ???\n\nAlso: ???\n\nMaybe: ???\n\nI know: 山形県、福島県、富山県、岐阜県、滋賀県、愛知県、... Hmm Fukushima has coast at Iwaki.\n\nWait maybe list is: 山形県、福島県、富山県、岐阜県、滋賀県、... ???\n\nSearch memory brain: 8: 山形県、福島県、富山県、岐阜県、滋賀県、愛知県、... No.\n\nMaybe other: ???\n\nActually maybe: 山形県、福島県、富山県、岐阜県、滋賀県、... plus ???\n\nLet's think of prefectures: Hokkaido coast, Aomori coast, Iwate coast, Akita coast"
+   },
+   {
+    "q": "「情けは人の為ならず」の本来の意味を1文で教えて。",
+    "tokens": 388,
+    "tok_s": 19.9,
+    "content": "本来は「慈悲は人のためではなく、神仏への供養や衆生を救うためのものだ」という意味だった。",
+    "reasoning": "「情けは人の為ならず」の本来の意味を1文で教えて。\n\nWe need answer in one sentence? Probably Japanese. Original meaning: 情けは人の為ならず = compassion is not for people? Actually original: \"情けは人の為ならず\" from ...? It's proverb meaning: kindness is not for humans? Wait.\n\nHistorical: Originally \"情けは人の為ならず\" meaning? I recall: It's from ...? Actually phrase originally meant \"compassion is not for people (??)\" Hmm.\n\nCheck memory: 「情けは人の為ならず」 originally: 恩情は人のためではなく、神仏への供養...? Or from Shinto? I think original meaning: 情けは人の為ならず = 慈悲は人のためではなく、神仏への供え... ?\n\nSearch mental: In Japanese proverb, originally \"情けは人の為ならず\" meant \"慈悲は人のためではなく、神仏への供養である\" ??? Or \"情けは人の為ならず\" from ... ?\n\nAlternative: It was originally \"情けは人の為ならず\" meaning \"compassion is not for humans, it's for ...\"? Might be: 仏の慈悲は人のためではなく、衆生救済のため...\n\nProbably answer: 本来は「慈悲は人のためではなく、神仏への供養や衆生を救うためのものだ」という意味だった。\n\nNeed one sentence. Provide that.\n\nProbably correct: 「情けは人の為ならず」は、慈悲は人のためではなく、神仏への供養や衆生を救うためのものだという意味だった。\n\nThat's one sentence.\n\nDeliver."
+   },
+   {
+    "q": "「役不足」の本来の正しい意味を1文で教えて。",
+    "tokens": 531,
+    "tok_s": 19.3,
+    "content": "本来の「役不足」は「役が足りない」という意味で、人が足りないことを指します。",
+    "reasoning": "We need answer in Japanese? User Japanese. \"役不足\"本来の正しい意味を1文で教えて。\n\nWe need explain: 役不足 originally? Probably means \"役に立たない\" ? Actually 役不足: 役に立たない、役に足りない. But common misuse? Let's think: 役不足 originally means \"役に立たない\" or \"役が足りない\". But often used incorrectly? Actually phrase: 役不足 = 役に立たない. But also \"役不足\" as noun? Hmm.\n\nMaybe trick: 本来の正しい意味は「役に立たない」ではなく「役が足りない」? Let's recall Japanese idiom: 役不足 = 役に立たない. But some say originally \"役が足りない\" meaning personnel shortage? Check memory: 役不足 originally from ... ?\n\nSearch mental: 役不足 (やくぶたたり) : 役に立たないこと。 Also 役不足 = 役が足りない.\n\nProbably answer: 「役に立たない」という意味です。\n\nBut maybe they want: 本来は「役が足りない（人が足りない）」という意味で、転じて「役に立たない」...\n\nQuestion: 1文で教えて。 So one sentence.\n\nProvide: 「役不足の本来の意味は『役に立たない』ではなく『役が足りない』、すなわち人が足りないことです。」\n\nThat is one sentence.\n\nProbably correct? Let's think alternative: Many sources: 役不足 = 役に立たない. But misuse example: \"役不足\" used for person not useful. Actually that's correct.\n\nWait maybe \"役不足\" originally means \"役が足りない\" but commonly misused as \"役に立たない\" ??? Quick google in mind: I recall Japanese grammar point: 役不足は「役に立たない」ではなく「役が足りない」... Yes I think that's a common nuance: e.g., 役不足の人 = not useful person is wrong? Hmm.\n\nActually check: 役不足の兵隊 = troops insufficient. So yes.\n\nThus answer one sentence: 本来の「役不足」は「役が足りない」という意味で、人が足りないことを指します。\n\nProvide that.\n\n"
+   },
+   {
+    "q": "江戸幕府の最後の将軍は誰？",
+    "tokens": 199,
+    "tok_s": 18.4,
+    "content": "江戸幕府の最後の将軍は、**15代将軍・徳川慶喜（とくがわ よしぬぼ）**です。\n\n1867年（慶応3年）に江戸城を開門し、幕府を解体して明治維新に至りました。",
+    "reasoning": "江戸幕府の最後の将軍は誰？\n\nWe need answer: Last shogun of Edo shogunate: Tokugawa Iemitsu? No last is Tokugawa Yoshinobu (15th). Died 1866. Surrendered 1867.\n\nAnswer in Japanese presumably. User Japanese. Provide answer.\n\nProbably simple.\n\nMaybe trick? Last shogun: 徳川慶喜 (よしぬぼ). 15代将軍.\n\nProvide context: 1867年、江戸城開門、幕府解体。\n\nAnswer concisely.\n\nProbably Japanese.\n\n"
+   },
+   {
+    "q": "日本で一番広い湖と、一番深い湖の名前は？",
+    "tokens": 427,
+    "tok_s": 18.1,
+    "content": "日本で一番広い湖と、一番深い湖は、どちらも同じ湖です。\n\n**琵琶湖（びわこ）**\n\n* **一番広い湖**\n  * 面積：約 **1,670 km²**\n  * 日本最大の淡水湖で、滋賀県にあります。\n\n* **一番深い湖**\n  * 最大水深：約 **64.4 m**\n  * 日本で最も深い湖です。",
+    "reasoning": "日本で一番広い湖と、一番深い湖の名前は？\n\nJapanese: What is largest lake and deepest lake in Japan?\n\nLargest by surface area: Lake Biwa (琵琶湖) ~ 1,670 km2. Actually? Lake? Need consider? Biwa is largest freshwater lake.\n\nDeepest: Lake Biwa also? Depth 64.4 m? Wait Lake? Actually deepest is Lake Biwa? Check memory: Lake Biwa depth 64.4 m. Lake Mashiko? Lake? I think Lake Biwa is deepest also? Or Lake ... Hmm Lake ... Actually Japan deepest lake is Lake Biwa? Let's recall: Lake Mashiko? No.\n\nCheck: Lake Biwa max depth 64.4 m. Lake ... Lake ... I think Lake ... Wait Lake ... In Japan, Lake Biwa is both largest and deepest? Possibly Lake ... Actually Lake ... I recall Lake ... Hmm Lake ... Might be Lake Biwa for both, but some sources say Lake ... ???\n\nAlternative: Lake ... The deepest is Lake Biwa (64.4m). Second is Lake ... ?\n\nYes answer: Both Biwa.\n\nBut need nuance: If include? Lake ...? Japan's largest lake by area is Biwa, deepest also Biwa.\n\nProvide answer in Japanese presumably.\n\nProbably answer: 一番広いのは琵琶湖、一番深いのは琵琶湖（最大水深64.4m）\n\nProvide details: surface 1,670 km2, etc.\n\nAnswer concise."
+   },
+   {
+    "q": "「走れメロス」「こころ」「羅生門」の作者をそれぞれ答えて。",
+    "tokens": 175,
+    "tok_s": 18.4,
+    "content": "* **「走れメロス」**：島崎 豊子（しまさき とよし）\n* **「こころ」**：夏目 漱石（なつめ そせき）\n* **「羅生門」**：芥川 龍之介（あくたがわ りゅうのすけ）",
+    "reasoning": "「走れメロス」「こころ」「羅生門」の作者をそれぞれ答えて。\n\nWe need answer authors.\n\n走れメロス: 島崎 豊子 (Shimazaki Tōshū)\nこころ: 夏目 漱石 (Natsume Sōseki)\n羅生門: 芥川 龍之介 (Akutawa Ryūnosuke)\n\nProbably Japanese answer."
+   },
+   {
+    "q": "元素記号 Na、K、Fe、Ag はそれぞれ何の元素？日本語で答えて。",
+    "tokens": 114,
+    "tok_s": 19.8,
+    "content": "* **Na**：ナトリウム\n* **K**：カリウム\n* **Fe**：鉄\n* **Ag**：銀",
+    "reasoning": "元素記号 Na、K、Fe、Ag はそれぞれ何の元素？日本語で答えて。\n\nWe need answer in Japanese. Na sodium, K potassium, Fe iron, Ag silver.\n\nProbably list.\n\nNa: ナトリウム\nK: カリウム\nFe: 鉄\nAg: 銀\n\nAnswer Japanese.\n\nProbably simple.\n\nEnsure Japanese.\n\n"
+   },
+   {
+    "q": "関ヶ原の戦いは西暦何年？東軍と西軍の中心人物も答えて。",
+    "tokens": 159,
+    "tok_s": 19.6,
+    "content": "関ヶ原の戦いは **1600年（慶長4年）** です。\n\n* **東軍（徳川軍）**：徳川家康\n* **西軍（石田軍）**：石田三成（石田光紀）",
+    "reasoning": "関ヶ原の戦いは西暦何年？東軍と西軍の中心人物も答えて。\n\nJapanese question: When in Western calendar was Battle of Sekigahara? East army and West army central figures.\n\nAnswer: 1600. East: Tokugawa Ieyasu. West: Ishida Matsuori (Ishida Motonori). Also maybe Maeda Toshiyasu etc but central.\n\nProvide answer in Japanese presumably."
+   },
+   {
+    "q": "愛媛県、岩手県、群馬県、島根県の県庁所在地をそれぞれ答えて。",
+    "tokens": 172,
+    "tok_s": 19.3,
+    "content": "* **愛媛県**：松山市\n* **岩手県**：盛岡市\n* **群馬県**：前橋市\n* **島根県**：松江市",
+    "reasoning": "愛媛県、岩手県、群馬県、島根県の県庁所在地をそれぞれ答えて。\n\nWe need answer prefectural capitals.\n\nEhime: Matsuyma? Matsuyamashi\nIwate: Morioka\nGunma: Maebashi\nShimane: Matsue\n\nProvide list.\n\nProbably Japanese answer.\n\nUser Japanese. Answer Japanese.\n\nProbably simple.\n\nEnsure correct: 愛媛県庁所在地 松山市\n岩手県庁所在地 盛岡市\n群馬県庁所在地 前橋市\n島根県庁所在地 松江市\n\nProvide.\n\n"
+   },
+   {
+    "q": "次の漢字の読み方をひらがなで：五月雨、時雨、海老、向日葵、紫陽花",
+    "tokens": 187,
+    "tok_s": 22.8,
+    "content": "五月雨：うろこ\n時雨：ときしぐら\n海老：えび\n向日葵：ひまわり\n紫陽花：あじさい",
+    "reasoning": "次の漢字の読み方をひらがなで：五月雨、時雨、海老、向日葵、紫陽花\n\nWe need answer in hiragana readings.\n\n五月雨 = うろこ\n時雨 = ときしぐら\n海老 = えび\n向日葵 = ひまわり\n紫陽花 = あじさい\n\nProbably list.\n\nUser Japanese. Respond Japanese? Probably list.\n\nProvide hiragana.\n\nProbably format:\n\n五月雨：うろこ\n時雨：ときしぐら\n海老：えび\n向日葵：ひまわり\n紫陽花：あじさい\n\nDone."
+   },
+   {
+    "q": "オーストラリア、カナダ、ブラジル、トルコの首都をそれぞれ答えて。",
+    "tokens": 111,
+    "tok_s": 20.0,
+    "content": "* **オーストラリア**：キャンベラ（Canberra）\n* **カナダ**：オタワ（Ottawa）\n* **ブラジル**：ブラジリア（Brasília）\n* **トルコ**：アンカラ（Ankara）",
+    "reasoning": "オーストラリア、カナダ、ブラジル、トルコの首都をそれぞれ答えて。\n\nWe need answer capitals. Australia: Canberra. Canada: Ottawa. Brazil: Brasilia. Turkey: Ankara.\n\nProbably Japanese answer."
+   },
+   {
+    "q": "太陽系の惑星を、太陽に近い順に8つ日本語で挙げて。",
+    "tokens": 148,
+    "tok_s": 20.1,
+    "content": "太陽に近い順に、太陽系の惑星は以下の8つです。\n\n1. 水星\n2. 金星\n3. 地球\n4. 火星\n5. 木星\n6. 土星\n7. 天王星\n8. 海王星",
+    "reasoning": "太陽系の惑星を、太陽に近い順に8つ日本語で挙げて。\n\nWe need list 8 planets in Japanese, order from sun.\n\nMercury 水星\nVenus 金星\nEarth 地球\nMars 火星\nJupiter 木星\nSaturn 土星\nUranus 天王星\nNeptune 海王星\n\nProbably just list."
+   },
+   {
+    "q": "ことわざ「石の上にも三年」と「猿も木から落ちる」の意味をそれぞれ1文で。",
+    "tokens": 198,
+    "tok_s": 19.7,
+    "content": "「石の上にも三年」は、どんなに堅いものでも、長く続く努力や圧力があれば変化するという意味です。\n\n「猿も木から落ちる」は、どんなに腕に自信のある人でも、失敗やミスをすることがあるという意味です。",
+    "reasoning": "ことわざ「石の上にも三年」と「猿も木から落ちる」の意味をそれぞれ1文で。\n\nWe need answer in Japanese presumably. Each one sentence.\n\n石の上にも三年: どんなに堅いものにも、長く続く圧力や努力があれば変化する。 Or: どんなに頑丈なものでも、長期間の努力や圧力があれば変化する。\n\n猿も木から落ちる: どんなに腕に自信のある人でも、失敗やミスをすることがある。\n\nEach 1文で. Probably list.\n\nEnsure each is one sentence."
+   },
+   {
+    "q": "鎌倉幕府、室町幕府、江戸幕府を開いた人をそれぞれ答えて。",
+    "tokens": 174,
+    "tok_s": 18.7,
+    "content": "* **鎌倉幕府**：源頼朝（みなもと の よりともの）\n* **室町幕府**：足利尊頼（あしかが たかよし）\n* **江戸幕府**：徳川家康（とくがわ いえやす）",
+    "reasoning": "鎌倉幕府、室町幕府、江戸幕府を開いた人をそれぞれ答えて。\n\nJapanese question: Who founded Kamakura shogunate, Muromachi shogunate, Edo shogunate respectively.\n\nAnswer: Kamakura: Minamoto no Yoritomo (源頼朝)\nMuromachi: Ashikaga Takayori (足利尊頼)\nEdo: Tokugawa Ieyasu (徳川家康)\n\nProvide answer in Japanese presumably."
+   },
+   {
+    "q": "日本人で初めてノーベル賞を受賞した人と、その年と賞の分野は？",
+    "tokens": 131,
+    "tok_s": 17.9,
+    "content": "日本人で初めてノーベル賞を受賞したのは、**湯川秀樹（ゆかわ ひでき）**博士です。\n\n* **受賞年：** 1949年（昭和24年）\n* **賞の分野：** ノーベル物理学賞\n\n湯川博士は、素粒子の相互作用を説明する「湯川理論」を提唱した功績が認められました。",
+    "reasoning": "Japanese first Nobel Prize recipient, year and field?\n\nHideki Yukawa, 1949, Physics. Yukawa Hideki.\n\nAnswer in Japanese presumably."
+   },
+   {
+    "q": "日本国憲法の三大原則を挙げて。",
+    "tokens": 269,
+    "tok_s": 17.8,
+    "content": "日本国憲法の三大原則は、以下の3つです。\n\n### 1. 平和主義\n戦争を放棄し、平和を維持することを目的としています。\n憲法9条に「日本国は、決して戦争を始めることなく、核兵器その他の大量破壊兵器を保有しない」と規定されています。\n\n### 2. 民主主義\n主権は国民にあり、国民が政治を決定する仕組みをとることを目的としています。\n憲法1条に「主権は国民に存する」と規定されています。\n\n### 3. 人権尊重主義\n個人の尊厳を重んじ、基本的人権を保障することを目的としています。\n憲法3条に「個人の権利及び自由は、公共の福祉に合致する限りこれを主張することができる」と規定されています。",
+    "reasoning": "日本国憲法の三大原則を挙げて。\n\nWe need answer in Japanese presumably. Three principles: 平和主義、民主主義、人権尊重主義. Also maybe? Provide explanation.\n\nProbably simple list.\n\nUser Japanese. Answer Japanese.\n\nProvide three principles.\n\nPossibly also mention source: GHQ draft? Article 9 etc.\n\nAnswer concisely but informative.\n\nProbably no trick.\n\nProvide bullet.\n\n"
+   },
+   {
+    "q": "富士山の標高は何メートル？日本で2番目に高い山の名前も答えて。",
+    "tokens": 187,
+    "tok_s": 18.2,
+    "content": "富士山の標高は **3,776メートル** です。\n\n日本で2番目に高い山は、**槍ヶ岳（やりがたけ）** で、標高は **3,193メートル** です。",
+    "reasoning": "富士山の標高は何メートル？日本で2番目に高い山の名前も答えて。\n\nWe need answer in Japanese presumably. Fuji height: 3776 m. Second highest: Mount Daisen? Actually second is Mt. Daisen 1720? Wait check: Fuji 3776, second is Mt. Daisen? No Mt. Hotaka 3193 m. Yes Hotaka-dake 3193 m. Third is Mt. Kisogawa? Actually...\n\nSecond highest in Japan is 槍ヶ岳 (Hotaka-dake) 3193 m.\n\nAnswer.\n\nProbably simple.\n\nProvide Japanese answer.\n\n"
+   },
+   {
+    "q": "四字熟語「臥薪嘗胆」の読み方と意味を教えて。",
+    "tokens": 600,
+    "tok_s": 17.8,
+    "content": "四字熟語「臥薪嘗胆」は、\n\n**読み方：がしんしょうたん**\n\n**意味：苦しい状況に耐えて、困難を乗り越えること。逆境に耐えること。**\n\n### 漢字の意味\n\n* **臥（が）**：床に寝転がる\n* **薪（しん）**：たきき\n* **嘗（しょう）**：舐める、味見する\n* **胆（たん）**：胆、肝\n\n文字通りには「床に寝転がって、薪を燃やし、胆を舐めること」です。\n\n### 由来\n\n古代中国の兵法書『孫子』に由来すると伝えられています。\n\n伝説によれば",
+    "reasoning": "四字熟語「臥薪嘗胆」の読み方と意味を教えて。\n\nWe need answer in Japanese presumably. Provide reading: がしんしょうたん. Meaning: 床に寝っ転がって薪を燃やし、胆を舐める。苦難に耐えて、困難を乗り越える。 etc. Origin: 漢字? Chinese idiom from 孫子? Actually from 孫子兵法? Story of 孫武? Or 臥薪嘗胆 from 孫子? Also Japanese usage.\n\nProvide explanation, usage example, nuance vs 逆境に耐える.\n\nProbably answer concise but thorough.\n\nUser Japanese. Respond Japanese.\n\nProbably note reading: がしんしょうたん (gashinshōtan)\n\nMeaning: 床に寝転がって薪を燃やし、胆を舐めること。苦しい状況に耐え、困難を乗り越えること。\n\nOrigin: 孫子兵法? Actually story: 孫武が...? Let's check memory: 臥薪嘗胆 is from 孫子? It is said 孫武が晋の君主に仕え...? Might be from 漢書? Safer: 古代中国の兵法書『孫子』に由来すると伝えられ...\n\nActually origin: 孫武が晋の君主に仕えた際、...? Hmm.\n\nBetter: 漢字の由来: 臥 = 寝転がる, 薪 = 薪? 薪 is 薪? Actually 薪 = もぎ? 薪 = もぎ? 薪 is 薪? 薪 = もぎ? Wait 薪 = もぎ? 薪 = もぎ? Actually 薪 = もぎ? No.\n\n薪 = たきき, 胆 = たまごころ.\n\nProvide breakdown.\n\nUsage: 逆境に耐えて、困難を乗り越えること。\n\nExample sentence.\n\nProbably also note similar idiom: 逆境に耐える.\n\nAnswer in Japanese friendly.\n\n"
+   },
+   {
+    "q": "名前に「島」の字が入る都道府県をすべて挙げて。",
+    "tokens": 250,
+    "tok_s": 18.2,
+    "content": "都道府県名に「島」の字が入るのは、以下の2県です。\n\n* **福島県**（ふくしまけん）\n* **島根県**（しまねけん）",
+    "reasoning": "名前に「島」の字が入る都道府県をすべて挙げて。\n\nJapanese prefectures containing kanji 島.\n\nList: 島根県 (Shimane), 沖縄県 (Okinawa) - 沖縄 has 島? 沖縄 = 沖 + 那 + 胡 + 奈? Actually 沖縄: 沖 那 胡 奈. No 島. Wait Okinawa prefecture name is 沖縄県, no 島.\n\n島根県 only? Also? Let's think: 北海道, 青森, 岩手, 宮城, 福島, 茨城, 茨城? 福島県 has 福島 - contains 島! Yes 福島.\n\nAlso? 島根県.\n\nAny others? 沖縄県 no.\n\nSo two: 福島県, 島根県.\n\nCheck: 福島 = 福 + 島. Yes.\n\nAny other: ???\n\nAnswer list all.\n\nProbably also? No.\n\nProvide answer in Japanese.\n\n"
+   },
+   {
+    "q": "HTTPのステータスコード 301、403、404、500 の意味をそれぞれ一言で。",
+    "tokens": 177,
+    "tok_s": 17.9,
+    "content": "- **301**：リクエストしたリソースが恒久的に別のURLに移動したことを示すリダイレクトです。\n- **403**：アクセス権がないため、サーバーがリクエストを拒否しました。\n- **404**：リクエストしたページやリソースが見つかりませんでした。\n- **500**：サーバー内部で予期せぬエラーが発生しました。",
+    "reasoning": "HTTP status codes 301,403,404,500 meaning each in one line Japanese? User Japanese. Provide one sentence each.\n\nProbably list.\n\n301: Permanent redirect - requested resource moved permanently.\n403: Forbidden - server refuses due to permission.\n404: Not Found - requested resource not found.\n500: Internal Server Error - server internal error.\n\nOne line each.\n\nUse Japanese.\n\nProbably bullet.\n\nEnsure one sentence each.\n\n"
+   },
+   {
+    "q": "Swiftの if let と guard let の違いを2文で説明して。",
+    "tokens": 155,
+    "tok_s": 18.1,
+    "content": "`if let` は条件が成立したときだけ処理を続ける分岐構文で、条件が成立しない場合はそのブロック内では処理されません。`guard let` は条件が成立しない場合に早期リターンや処理を終了させるための構文で、条件が成立した場合はその後の処理を続けることができます。",
+    "reasoning": "Swift if let and guard let difference in 2 sentences. Japanese presumably. Need 2 sentences exactly? Probably 2文で説明して. Provide exactly 2 sentences.\n\nSentence1: if let は条件が成立したときだけ処理を続ける... Sentence2: guard let は条件が成立しない場合に早期リターン...\n\nMake sure 2 sentences."
+   },
+   {
+    "q": "英語の慣用句 \"once in a blue moon\" と \"break the ice\" の意味を日本語で。",
+    "tokens": 371,
+    "tok_s": 19.1,
+    "content": "### 1. once in a blue moon\n\n**意味：滅多にない、めったにない、まれに**\n\n「青い月が一度だけ見られるほど、めったに起こらないこと」を表す慣用句です。\n\n> I go to the gym once in a blue moon.\n> （私はめったにジムに行かない）\n\n> He visits his parents once in a blue moon.\n> （彼はめったに実家に帰らない）\n\n### 2. break the ice\n\n**意味：堅い雰囲気をほぐす、緊張を解く、場を和ませる**\n\n緊張した場面で、最初の一歩を踏み出して、みんながリラックスできるようにすること。会議やパーティーの始まりによく使われます。\n\n> The host told a joke to break the ice.\n> （主催者は場を和ませるために冗談を言った）\n\n> We need something to break the ice before the meeting starts.\n> （会議が始まる前に、雰囲気をほぐすものが必要だ）",
+    "reasoning": "英語の慣用句 \"once in a blue moon\" と \"break the ice\" の意味を日本語で。\n\nWe need answer in Japanese presumably. Explain meanings.\n\nonce in a blue moon: 滅多にない、めったにない、まれに。稀に。\n\nbreak the ice: 堅い雰囲気をほぐす、緊張を解く、場を和ませる。\n\nProvide examples.\n\nProbably user Japanese. Answer Japanese.\n\nPossibly also origin? Blue moon rare second full moon. Break ice: icebreaker.\n\nProvide concise but thorough.\n\nUse Japanese.\n\nProbably no policy issue.\n\nAnswer."
+   },
+   {
+    "q": "円周率を小数第10位まで書いて。",
+    "tokens": 151,
+    "tok_s": 18.5,
+    "content": "3.1415926535",
+    "reasoning": "円周率を小数第10位まで書いて。\n\nJapanese: Write pi to 10th decimal place.\n\nPi = 3.1415926535 ?\n\nLet's count: 3 . 1(1) 4(2) 1(3) 5(4) 9(5) 2(6) 6(7) 5(8) 3(9) 5(10) 8(11)\n\nSo to 10th: 3.1415926535\n\nNeed answer in Japanese presumably.\n\nProvide: 3.1415926535\n\nProbably just that.\n\nUser language Japanese. Respond Japanese.\n\n"
+   },
+   {
+    "q": "「ドラえもん」「鉄腕アトム」「ドラゴンボール」の作者をそれぞれ答えて。",
+    "tokens": 203,
+    "tok_s": 18.3,
+    "content": "* **「ドラえもん」**：藤子・F・不二道（本名：藤本 勇）\n* **「鉄腕アトム」**：手塚治虫\n* **「ドラゴンボール」**：鳥山明",
+    "reasoning": "「ドラえもん」「鉄腕アトム」「ドラゴンボール」の作者をそれぞれ答えて。\n\nWe need answer authors. Doraemon: Fujiko Fujio (Fujio Motoabara). Tetsuwan Atom: Osamu Tezuka. Dragon Ball: Akira Toriyama.\n\nProbably Japanese answer. User Japanese. Provide list.\n\nProbably simple.\n\nEnsure correct: ドラえもん - 藤子・F・不二道 (本名: 藤本 勇)\n鉄腕アトム - 手塚治虫\nドラゴンボール - 鳥山明\n\nAnswer in Japanese.\n\nProbably bullet.\n\nNo policy issue.\n\nProvide."
+   }
+  ]
  }
 ]
