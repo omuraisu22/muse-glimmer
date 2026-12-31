@@ -31,12 +31,17 @@ def collect():
     n = len(zt["tr_n"])
     parts = [(f"tr{i // CHUNK}", zt, "tr", np.arange(i, min(i + CHUNK, n))) for i in range(0, n, CHUNK)] + [("val", z, "val", None), ("ev", z, "ev", None)]  # はじめの組で、縮め方を決める
     if more:
-        ze = np.load(ROOT / "loop" / more); k_ = ze.files[0].split("_")[0]
-        parts = [(k_, ze, k_, None)]
+        parts = []
+        for f_ in more.split(","):
+            ze = np.load(ROOT / "loop" / f_); k_ = ze.files[0].split("_")[0]
+            parts.append((k_, ze, k_, None))
     if tiny:
         parts = [("tr0", zt, "tr", np.arange(12)), ("val", z, "val", np.array([0, 9])), ("ev", z, "ev", np.array([0, 20]))]
     sp = Sparse(SPARSE, OUT / f"est-{est}.pt") if est else None
     bf = DD / "basis.pt"
+    if env("TR_BASIS", "") and not bf.exists():  # 縮め方は、前に作った組のものを使う (値を混ぜて学習できる)
+        import shutil
+        shutil.copyfile(OUT / f"draft-{env('TR_BASIS', '')}" / "basis.pt", bf)
     B = torch.load(bf) if bf.exists() else {}
     say(f"下書き係のデータをためます ({BASE}、{TAPS} 層の入口、{len(parts)}組)")
     for name, src, key, pick in parts:
@@ -165,8 +170,8 @@ class Net(torch.nn.Module):
         return F.linear(self.nrm(h, self.n4), self.head)
 
 
-def read(name):
-    z = np.load(DD / f"{name}.npz")
+def read(name, d=None):
+    z = np.load((d or DD) / f"{name}.npz")
     return {k: z[k] for k in z.files}
 
 
@@ -239,8 +244,9 @@ def report(r, R):  # 当たる割合と、速さの見込み
 def train():
     T8, z = Gguf(Q8), np.load(DATA)
     keep = z["keep"]
-    tr = [read(p.stem) for p in sorted(DD.glob("tr*.npz"))]
-    val, ev = read("val"), read("ev")
+    dirs = [DD] + [OUT / f"draft-{x}" for x in env("TR_ALSO", "").split(",") if x]
+    tr = [read(p.stem, d) for d in dirs for p in sorted(d.glob("tr*.npz"))]
+    val, ev = read(env("TR_VAL", "val")), read(env("TR_EV", "ev"))
     only = env("TR_CHECK", "")  # 学習はしないで、学習ずみの下書き係をこの組の文章で確かめる
     if only:
         S = torch.load(sorted(DD.glob("net-*.pt"), key=lambda q: q.stat().st_mtime)[-1], map_location="cpu", weights_only=False)
