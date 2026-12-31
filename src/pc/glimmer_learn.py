@@ -4,7 +4,9 @@
 新しい文章を TR_CHUNK 本ずつ、(1) 元のモデルに読ませる (2) 学習する (3) 選ぶ用の文章で確かめる、をくり返す。
 途中で止めても、次に起動すると続きから始まる。最後に、一番良かった倍率で新しいモデルを書き出す。
 TR_EST=名前 を付けると、普段使う形 (0〜10層は部品しぼり) のまま学習し、部品しぼりの見積もり (est-名前.pt) も一緒に直す。
-このとき 0〜11層の FFN の重みと ffn_norm は動かさない (1bit版で部品を選ぶところが、もとの重みに合わせてあるため)。"""
+このとき 0〜11層の FFN の重みと ffn_norm は動かさない (1bit版で部品を選ぶところが、もとの重みに合わせてあるため)。
+TR_LORA=32 を付けると、TR_LORA_ON の重みの横に「直し役」(LoRA、入力を32個に縮めて出力へ広げる小さな重み) を足して、一緒に学習する。
+このときはモデルを書き出さず、best.pt と lora.npz (直し役だけ) を残す。"""
 import shutil
 from concurrent.futures import ThreadPoolExecutor
 from glimmer_core import *
@@ -20,6 +22,9 @@ EST, KEEP = env("TR_EST", ""), 12  # KEEP: この層より前の FFN の重み�
 L0 = int(env("TR_L0", "0" if EST else "12"))  # この層から後ろを学習する
 CHUNK, ROUNDS = int(env("TR_CHUNK", "120")), int(env("TR_ROUNDS", "8"))
 LR, BS = float(env("TR_LR", "5e-4")), 4
+LORA, LON = int(env("TR_LORA", "0")), env("TR_LORA_ON", "ffn_down,attn_output").split(",")
+LMUL = float(env("TR_LORA_LR", "10"))  # 直し役の歩幅は、倍率の何倍か
+SIZE = {}  # 直し役の大きさの目安: (層, 重み) → 入力と出力の大きさ
 EVERY = int(env("TR_EVERY", "10"))  # 何歩ごとに、選ぶ用の文章で確かめるか
 F16 = {10: 80, 11: 108}  # 256個のまとまりの中の、倍率 (16bitの小数) の場所。ほかの形式は先頭
 nm = lambda l, x: f"blk.{l}.{x}.weight"
@@ -140,7 +145,16 @@ def est(z, p):  # 学習した分を足した見積もり
 
 def layer(kind, x, g, w, p, z=None, part=None):
     N = lambda n: g[n] * torch.exp(p[n]) if n in p else g[n]
-    M = lambda n, y: LinD.apply(y, w[n], p["d_" + n]) * torch.exp(p["s_" + n]) if "d_" + n in p else Lin0.apply(y, w[n])
+
+    def M(n, y):
+        o = LinD.apply(y, w[n], p["d_" + n]) * torch.exp(p["s_" + n]) if "d_" + n in p else Lin0.apply(y, w[n])
+        if "lb_" + n in p:  # 直し役
+            k = g["l"], n
+            if k not in SIZE:
+                SIZE[k] = float((y.detach() ** 2).mean().sqrt()), float((o.detach() ** 2).mean().sqrt())
+            a, b = SIZE[k]
+            o = o + (y @ p["la_" + n].T) @ p["lb_" + n] * (b / a / (y.shape[-1] * LORA) ** .5)
+        return o
     if kind == "ffn":
         y = rms(x) * N("ffn_norm")
         if z is not None:  # 答えの部分は部品しぼり、質問の部分は全部計算
@@ -179,7 +193,7 @@ def main():
     tiny = int(env("V2_TEST", "0")) > 0
     val, ev = Docs(z, "val", pick=np.array([0, 9]) if tiny else None), Docs(z, "ev", pick=np.array([0, 20]) if tiny else None)
     O, on, on8 = None, A.w("output_norm.weight"), T8.w("output_norm.weight")  # on8: 元のモデルのほう (学習したモデルから始めると違う)
-    G_ = {l: norms(A, l) for l in range(L0, LAYERS)}
+    G_ = {l: {**norms(A, l), "l": l} for l in range(L0, LAYERS)}
     say(f"{BASE} の倍率を学習します ({L0}〜{LAYERS - 1}層、{CHUNK}本 × {ROUNDS}回)。はじめに重みを読みやすい形にします")
     W = {(l, x): Mat(A, nm(l, x), bool(EST) and l < KEEP and x in FF) for l in range(L0, LAYERS) for x in AT + FF}
     zero = lambda *s: torch.zeros(s, device=DEV)
@@ -210,6 +224,13 @@ def main():
         if l in P:  # 見積もりの分は大きいので CPU に置く
             c = sp.est[l]
             P[l].update({"e_P": torch.zeros(c["P"].shape), "e_M": torch.zeros(c["M"].shape), "e_con": torch.zeros(E), "e_out": torch.zeros(E)})
+    if LORA:
+        torch.manual_seed(7)
+        for l in P:
+            for n in LON:
+                (C_, R_), _ = W[l, n].d[:2], 0
+                P[l]["la_" + n], P[l]["lb_" + n] = torch.randn((LORA, C_), device=DEV), zero(LORA, R_)
+        say(f"直し役 {LORA}個 × {'・'.join(LON)}、合わせて {sum(v.numel() for q in P.values() for n, v in q.items() if n[:3] in ('la_', 'lb_')) * 2 / 2**20:.0f}MB (16bitのとき)")
     home = lambda n: "cpu" if n.startswith("e_") else DEV
     P["on"] = {"on": zero(E)}
     m1, m2 = ({l: {n: torch.zeros(v.shape) for n, v in q.items()} for l, q in P.items()} for _ in range(2))  # GPUメモリを空けるため、CPU に置く
@@ -218,6 +239,7 @@ def main():
     if f.exists():
         ck = torch.load(f, map_location="cpu")
         P, m1, m2, st = {l: {n: v.to(home(n)) for n, v in q.items()} for l, q in ck["P"].items()}, ck["m1"], ck["m2"], ck["st"]
+        SIZE.update(st.get("size", {}))
     total = ROUNDS * (CHUNK // BS)
 
     def front(D, name):  # 元のモデルは最後まで、学習するモデルは L0 の手前まで流す
@@ -273,6 +295,9 @@ def main():
         if not np.isfinite(st["best"]) or not np.isfinite(e).all():
             raise RuntimeError("計算が壊れています (nan)。学習を始めません")
         st["前"] = e.tolist()
+        st["size"] = dict(SIZE)
+        if LORA:  # 悪くなったときに、直し役のはじめの値へ戻れるように
+            save(P, DIR / "best.pt")
     def look():  # 選ぶ用の文章で確かめる。悪くなっていたら、一番良かったところに戻して、歩幅を小さくする
         free()
         r = float(check(val, *vs)[:, 0].mean())
@@ -332,7 +357,7 @@ def main():
                 for kind, names, own in reversed(PARTS):
                     w, z_ = {n_: W[l, n_].get(P[l].get("d_" + n_)) for n_ in names}, slow(l) if kind == "ffn" else None
                     ahead(l, kind, -1)
-                    ks = [k_ for k_ in list(own) + ["s_" + n_ for n_ in names] + ["d_" + n_ for n_ in names] + (["e_P", "e_M", "e_con", "e_out"] if z_ else []) if k_ in P[l]]
+                    ks = [k_ for k_ in list(own) + [a_ + n_ for a_ in ("s_", "d_", "la_", "lb_") for n_ in names] + (["e_P", "e_M", "e_con", "e_out"] if z_ else []) if k_ in P[l]]
                     with torch.enable_grad():
                         x1 = H.pop().to(DEV).float().requires_grad_()
                         p = {k_: P[l][k_].to(DEV).detach().requires_grad_() for k_ in ks}
@@ -350,7 +375,7 @@ def main():
                     g = g_[l][n_]
                     m1[l][n_].mul_(.9).add_(g, alpha=.1); m2[l][n_].mul_(.99).addcmul_(g, g, value=.01)
                     q = (m2[l][n_] / (1 - .99 ** ad)).sqrt()
-                    v -= (lr * (m1[l][n_] / (1 - .9 ** ad)) / (q + q.mean() + 1e-20)).to(v.device)  # 答えにほとんど効かないものは、あまり動かさない
+                    v -= (lr * (LMUL if n_[:3] in ("la_", "lb_") else 1) * (m1[l][n_] / (1 - .9 ** ad)) / (q + q.mean() + 1e-20)).to(v.device)  # 答えにほとんど効かないものは、あまり動かさない
             ls.append(lo)
             if len(ls) == 1 and CUDA:
                 torch.cuda.reset_peak_memory_stats()
@@ -386,6 +411,10 @@ def main():
     say(f"学習の前  採点用 {show(np.array(st['前']), ev.ja)}")
     say(f"学習の後  採点用 {show(e, ev.ja)}")
     put(RES, json.dumps({"名前": NAME, "選ぶ用": st["hist"], "前": st["前"], "後": e.tolist(), "日本語か": ev.ja.tolist()}, ensure_ascii=False))
+    if LORA:
+        np.savez(DIR / "lora.npz", **{f"{l}.{n}.{k}": v for l in P if l != "on" for n in LON for k, v in (
+            ("a", P[l]["la_" + n].cpu().numpy()), ("b", (P[l]["lb_" + n] * SIZE[l, n][1] / SIZE[l, n][0] / (P[l]["la_" + n].shape[1] * LORA) ** .5).cpu().numpy()))})
+        say("できました: lora.npz"); return
     o = G / f"Muse-Glimmer-1.5-30B-TR-{NAME}.gguf"
     say("新しいモデルを書き出しています (約8GB)")
     t = Path(str(o) + ".part")
