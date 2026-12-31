@@ -10,13 +10,19 @@ MODES = {"why": "glimmer_why",     # どこの圧縮が答えを悪くしてい�
          "est": "glimmer_est",     # 部品しぼりの、残りの見積もりを作り直す
          "grad": "glimmer_grad",   # 重みの行と単語が、最後の答えにどれだけ効くかを集める
          "learn": "glimmer_learn",  # 最後の答えを見ながら、倍率を学習する
-         "draft": "glimmer_draft"}  # 自作の下書き係を作る
+         "draft": "glimmer_draft",  # 自作の下書き係を作る
+         "awake": "glimmer_awake"}  # 充電中は、勝手にスリープしないようにする。TR_STAGE=why なら、寝た理由や充電の記録を見るだけ
 
 if __name__ == "__main__":
     for k, v in list(os.environ.items()):  # 測定係は TR_ で始まる設定だけを渡せる
         if k.startswith("TR_V2_"):
             os.environ[k[3:]] = v
+    quiet = os.environ.get("TR_STAGE") in ("speed", "export", "why")
+    if quiet:  # 速さを測るときは、この道具自身が GPU メモリを使わないようにする (VRAM がほぼ満杯なので、87MB でもあふれて半分以下の速さになる)
+        os.environ["CUDA_VISIBLE_DEVICES"] = "-1"
     from glimmer_core import say
+    if quiet:  # llama-server には GPU を見せる
+        os.environ.pop("CUDA_VISIBLE_DEVICES")
     try:
         importlib.import_module(MODES[os.environ.get("TR_MODE", "why")]).main()
     except KeyboardInterrupt:

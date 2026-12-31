@@ -27,8 +27,12 @@ def collect():
     pos = np.full(1 << 18, -1, np.int64); pos[keep] = np.arange(len(keep))
     small = A.t["token_embd.weight"][0][1] == len(keep)
     tiny = int(env("V2_TEST", "0")) > 0
+    more = env("TR_EXTRA", "")  # loop の中の npz。確かめ用の文章を1組足す (名前は npz の中の頭の部分)
     n = len(zt["tr_n"])
     parts = [(f"tr{i // CHUNK}", zt, "tr", np.arange(i, min(i + CHUNK, n))) for i in range(0, n, CHUNK)] + [("val", z, "val", None), ("ev", z, "ev", None)]  # はじめの組で、縮め方を決める
+    if more:
+        ze = np.load(ROOT / "loop" / more); k_ = ze.files[0].split("_")[0]
+        parts = [(k_, ze, k_, None)]
     if tiny:
         parts = [("tr0", zt, "tr", np.arange(12)), ("val", z, "val", np.array([0, 9])), ("ev", z, "ev", np.array([0, 20]))]
     sp = Sparse(SPARSE, OUT / f"est-{est}.pt") if est else None
@@ -184,11 +188,68 @@ def batches(S, bs, rng=None):
         yield [torch.from_numpy(x).to(DEV) for x in (f, tok, ti, tp, mk)] + [np.array([S[d]["ja"][i] for d, i in it])]
 
 
+def looks(net, s, d2t):  # 本体の一番の予想と同じ単語を選べたか (歩ごと)。ja/en 別、自信つき
+    rec = []
+    for f, tok, ti, tp, mk, ja in batches([s], 8):
+        hs = net(f.float(), tok); T = tok.shape[1]
+        base = mk[:, 1:T + 1]
+        col, conf, same = [], [], []
+        for j, h in enumerate(hs):
+            cf, a = net.logits(h).float().softmax(-1).max(-1)
+            y = ti[:, 1 + j:T + 1 + j, 0]
+            col.append((torch.from_numpy(d2t).to(DEV)[a] == y) & mk[:, 1 + j:T + 1 + j]); conf.append(cf)
+            same.append((y == F.pad(tok, (0, STEPS + 2))[:, 2 + j:T + 2 + j]) & mk[:, 1 + j:T + 1 + j])  # 書かれている文が、本体の一番の予想と同じか
+        m = base
+        J = torch.from_numpy(np.asarray(ja, bool))[:, None].expand(-1, T).to(DEV)[m]
+        rec.append(torch.stack([J.float()] + [c[m].float() for c in col] + [c[m].float() for c in conf] + [c[m].float() for c in same], 1).cpu())
+    return torch.cat(rec).numpy()
+
+
+def report(r, R):  # 当たる割合と、速さの見込み
+    for nm, m in (("日本語", r[:, 0] > 0), ("英語・コード", r[:, 0] < 1), ("全部", r[:, 0] >= 0)):
+        q = r[m]
+        hit, cf, sm = (q[:, 1 + i * STEPS:1 + (i + 1) * STEPS] for i in range(3)); hit, sm = hit > 0, sm > 0
+
+        def run(th, K):  # 1回あたりの (進む語数, ミリ秒)。2語目からは、そこまで当たっていて、文も本体の予想どおりのところだけで見た割合を掛ける
+            gain, tm, go, ok = 1., T0, np.ones(len(q), bool), np.ones(len(q), bool)
+            pg = ph = 1.  # ここまで下書きを続けた割合、全部当たった割合
+            for j in range(K):
+                tm += TD * pg
+                c = cf[:, j] >= th
+                a_ = float(c[go].mean()) if go.any() else 0.; b_ = float((c & hit[:, j])[ok].mean()) if ok.any() else 0.
+                pg *= a_; ph *= b_
+                tm += TV * pg; gain += ph
+                go, ok = go & c & sm[:, j], ok & c & hit[:, j] & sm[:, j]
+            return gain, tm
+        ac = [run(0, k + 1)[0] - run(0, k)[0] for k in range(STEPS)]
+        say(f"{nm}: 当たり 1語目 {100 * ac[0]:.1f}%、2語続けて {100 * ac[1]:.1f}%、3語続けて {100 * ac[2]:.1f}%")
+        best_ = (0, 0, 0)
+        for th in np.arange(0, .95, .05):
+            for K in range(1, STEPS + 1):
+                g_, t_ = run(th, K)
+                if 1000 * g_ / t_ > best_[0]:
+                    best_ = 1000 * g_ / t_, th, K
+        say(f"    速さの見込み {best_[0]:.1f} tok/s (下書きなし {1000 / T0:.1f}、いまの言い回しの表つき 18.9。自信 {best_[1]:.2f} 以上、最大 {best_[2]}語)")
+        # llama.cpp と同じ数え方: 自信 (上位10個の中での割合) が 0.45 以上のところだけ下書きしたとき
+        g_ = cf[:, 0] >= .45
+        say(f"    自信 0.45 以上は全体の {100 * g_.mean():.0f}%、その中の当たり {100 * hit[g_, 0].mean():.0f}%。文が本体の一番の予想どおりなのは {100 * sm[:, 0].mean():.0f}%")
+        R[nm] = {"当たり": ac, "見込み": [float(x) for x in best_]}
+
+
 def train():
     T8, z = Gguf(Q8), np.load(DATA)
     keep = z["keep"]
     tr = [read(p.stem) for p in sorted(DD.glob("tr*.npz"))]
     val, ev = read("val"), read("ev")
+    only = env("TR_CHECK", "")  # 学習はしないで、学習ずみの下書き係をこの組の文章で確かめる
+    if only:
+        S = torch.load(sorted(DD.glob("net-*.pt"), key=lambda q: q.stat().st_mtime)[-1], map_location="cpu", weights_only=False)
+        net = Net(S["emb"].float(), S["net"]["head"].float())
+        net.load_state_dict(S["net"], strict=False)
+        for nm in only.split(","):
+            say(f"[{nm}] の文章で確かめます")
+            report(looks(net.to(DEV), read(nm), S["d2t"]), {})
+        return
     # 下書き係が使う単語: 本体の予想によく出るもの
     N = int(env("TR_WORDS", "20480"))
     c = np.zeros(len(keep))
@@ -223,21 +284,7 @@ def train():
     EP, BS = int(env("TR_EPOCHS", "12")), 8
     total = EP * sum(-(-len(s["p"]) // BS) for s in tr); step, best, keep_ = 0, 1e9, None
 
-    def look(s):  # 本体の一番の予想と同じ単語を選べたか (歩ごと)。ja/en 別、自信つき
-        rec = []
-        for f, tok, ti, tp, mk, ja in batches([s], 8):
-            hs = net(f.float(), tok); T = tok.shape[1]
-            base = mk[:, 1:T + 1]
-            col, conf, same = [], [], []
-            for j, h in enumerate(hs):
-                cf, a = net.logits(h).float().softmax(-1).max(-1)
-                y = ti[:, 1 + j:T + 1 + j, 0]
-                col.append((torch.from_numpy(d2t).to(DEV)[a] == y) & mk[:, 1 + j:T + 1 + j]); conf.append(cf)
-                same.append((y == F.pad(tok, (0, STEPS + 2))[:, 2 + j:T + 2 + j]) & mk[:, 1 + j:T + 1 + j])  # 書かれている文が、本体の一番の予想と同じか
-            m = base
-            J = torch.from_numpy(np.asarray(ja, bool))[:, None].expand(-1, T).to(DEV)[m]
-            rec.append(torch.stack([J.float()] + [c[m].float() for c in col] + [c[m].float() for c in conf] + [c[m].float() for c in same], 1).cpu())
-        return torch.cat(rec).numpy()
+    look = lambda s: looks(net, s, d2t)
 
     def loss(s):  # 予想の外れ具合 (小さいほど良い)
         a = b = 0.
@@ -274,31 +321,7 @@ def train():
             best, keep_ = v, {k: x.detach().cpu().clone() for k, x in net.state_dict().items() if k != "emb"}
     net.load_state_dict(keep_, strict=False)
     r = look(ev)
-    for nm, m in (("日本語", r[:, 0] > 0), ("英語・コード", r[:, 0] < 1), ("全部", r[:, 0] >= 0)):
-        q = r[m]
-        hit, cf, sm = (q[:, 1 + i * STEPS:1 + (i + 1) * STEPS] for i in range(3)); hit, sm = hit > 0, sm > 0
-
-        def run(th, K):  # 1回あたりの (進む語数, ミリ秒)。2語目からは、そこまで当たっていて、文も本体の予想どおりのところだけで見た割合を掛ける
-            gain, tm, go, ok = 1., T0, np.ones(len(q), bool), np.ones(len(q), bool)
-            pg = ph = 1.  # ここまで下書きを続けた割合、全部当たった割合
-            for j in range(K):
-                tm += TD * pg
-                c = cf[:, j] >= th
-                a_ = float(c[go].mean()) if go.any() else 0.; b_ = float((c & hit[:, j])[ok].mean()) if ok.any() else 0.
-                pg *= a_; ph *= b_
-                tm += TV * pg; gain += ph
-                go, ok = go & c & sm[:, j], ok & c & hit[:, j] & sm[:, j]
-            return gain, tm
-        ac = [run(0, k + 1)[0] - run(0, k)[0] for k in range(STEPS)]
-        say(f"{nm}: 当たり 1語目 {100 * ac[0]:.1f}%、2語続けて {100 * ac[1]:.1f}%、3語続けて {100 * ac[2]:.1f}%")
-        best_ = (0, 0, 0)
-        for th in np.arange(0, .95, .05):
-            for K in range(1, STEPS + 1):
-                g_, t_ = run(th, K)
-                if 1000 * g_ / t_ > best_[0]:
-                    best_ = 1000 * g_ / t_, th, K
-        say(f"    速さの見込み {best_[0]:.1f} tok/s (下書きなし {1000 / T0:.1f}、いまの言い回しの表つき 18.9。自信 {best_[1]:.2f} 以上、最大 {best_[2]}語)")
-        R[nm] = {"当たり": ac, "見込み": [float(x) for x in best_]}
+    report(r, R)
     J = json.loads(RES.read_text(encoding="utf-8")) if RES.exists() else {}
     J[f"{NAME} 幅{H} 単語{N} 量{frac}"] = R
     put(RES, json.dumps(J, ensure_ascii=False, indent=1))
