@@ -227,12 +227,13 @@ def main():
         uni = np.unique(D.ids)
         T = D.embed(table([(T8, i) for i in uni], uni))
         X = D.embed(table([((A, pos[i]) if pos[i] >= 0 else (T8, i)) if small else (A, i) for i in uni], uni))
+        g8_ = [norms(T8, l) for l in range(LAYERS)]  # 下の read と同じファイルを同時に読むと壊れるので、先に全部読んでおく
         with ThreadPoolExecutor(1) as ex:
             read = lambda l: {x: T8.raw(nm(l, x)) for x in AT + FF}
             nxt, t0 = ex.submit(read, 0), time.time()
             for l in range(LAYERS):
                 raw = nxt.result(); nxt = ex.submit(read, l + 1) if l + 1 < LAYERS else None
-                g, g8 = norms(A, l), norms(T8, l)
+                g, g8 = norms(A, l), g8_[l]
                 for names, fn in ((AT, att), (FF, ffn)):
                     for S, get in ((T, lambda x: decode(raw.pop(x), *T8.t[nm(l, x)][:2]).to(BF)), (X, lambda x: A.w(nm(l, x)).to(BF))):
                         if S is X and l >= L0:
@@ -269,6 +270,8 @@ def main():
         st["best"] = float(r[:, 0].mean()); st["hist"] = [st["best"]]
         e = check(ev, *es)
         say(f"学習の前  選ぶ用のずれ {st['best']:.4f}  採点用 {show(e, ev.ja)}")
+        if not np.isfinite(st["best"]) or not np.isfinite(e).all():
+            raise RuntimeError("計算が壊れています (nan)。学習を始めません")
         st["前"] = e.tolist()
     def look():  # 選ぶ用の文章で確かめる。悪くなっていたら、一番良かったところに戻して、歩幅を小さくする
         free()
