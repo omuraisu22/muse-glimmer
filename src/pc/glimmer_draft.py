@@ -1,0 +1,314 @@
+#!/usr/bin/env python3
+"""自作の下書き係 (EAGLE-3 の形、V141 専用) を1から作る。TR_STAGE で選ぶ。
+collect: 本体 (TR_BASE、例 V141+e7) に文章を読ませて、3つの層の途中の値と、次の単語の予想 (上位16個) をためる。
+         途中の値は、層ごとに 6656個 → 1024個に縮めてためる (下書き係の入口の計算に、あとで掛け合わせて戻せる)
+train:   ためた値で下書き係を学習し、確かめ用の文章で当たる割合と、速さの見込みを出す
+下書き係の約束 (llama.cpp の draft-eagle3): 位置 P には「単語 P+1 と、本体の位置 P の途中の値」を入れて、単語 P+2 を予想する。
+2語目からは、本体の値の代わりに、自分の1つ前の値を使う。"""
+from glimmer_core import *
+from glimmer_eval import find, load
+
+BASE, NAME = env("TR_BASE", "V141+e7"), env("TR_NAME", "d1")
+TAPS = [int(x) for x in env("TR_TAPS", "2,26,51").split(",")]  # 途中の値を取る層 (その層の入口)
+TRAIN = Path(env("TR_TRAIN", str(ROOT / "loop" / "glimmer-train2.npz")))
+PK, TOP, CHUNK = 1024, 16, int(env("TR_CHUNK", "300"))
+DD = OUT / ("draft-" + NAME)
+RES = ROOT / "loop" / "draft-result.json"
+
+
+# ---- 値をためる
+def collect():
+    base, _, est = BASE.partition("+")
+    A, T8 = Gguf(find(base)), Gguf(Q8)
+    z, zt = np.load(DATA), np.load(TRAIN)
+    keep = z["keep"]
+    pos = np.full(1 << 18, -1, np.int64); pos[keep] = np.arange(len(keep))
+    small = A.t["token_embd.weight"][0][1] == len(keep)
+    tiny = int(env("V2_TEST", "0")) > 0
+    n = len(zt["tr_n"])
+    parts = [(f"tr{i // CHUNK}", zt, "tr", np.arange(i, min(i + CHUNK, n))) for i in range(0, n, CHUNK)] + [("val", z, "val", None), ("ev", z, "ev", None)]  # はじめの組で、縮め方を決める
+    if tiny:
+        parts = [("tr0", zt, "tr", np.arange(12)), ("val", z, "val", np.array([0, 9])), ("ev", z, "ev", np.array([0, 20]))]
+    sp = Sparse(SPARSE, OUT / f"est-{est}.pt") if est else None
+    bf = DD / "basis.pt"
+    B = torch.load(bf) if bf.exists() else {}
+    say(f"下書き係のデータをためます ({BASE}、{TAPS} 層の入口、{len(parts)}組)")
+    for name, src, key, pick in parts:
+        f = DD / f"{name}.npz"
+        if f.exists():
+            continue
+        t0, D = time.time(), Docs(src, key, 4, pick)
+        uni = np.unique(D.ids)
+        X = D.embed(table([((A, pos[i]) if pos[i] >= 0 else (T8, i)) if small else (A, i) for i in uni], uni))
+        off = np.concatenate([[0], np.cumsum(D.n)]).astype(np.int64)  # 文章ごとの置き場所
+        Fe = np.zeros((off[-1], len(TAPS), PK), np.float16)
+
+        def tap(j):
+            if j not in B:  # 縮め方: 列ごとの大きさをそろえてから、よく動く向きを上から1024個
+                S = torch.zeros((E, E), device=DEV); c = 0
+                for k in range(len(X)):
+                    y = X[k].to(DEV).float()[D.use(k)]; S.addmm_(y.T, y); c += len(y)
+                s = (S.diagonal() / c).sqrt().clamp_min(1e-6)
+                ev, V = torch.linalg.eigh(S / c / s / s[:, None])
+                B[j] = (V[:, -PK:].flip(1) / s[:, None]).float().cpu()  # E x 1024
+                say(f"  {TAPS[j]}層の入口: 1024個で元の動きの {100 * float(ev[-PK:].sum() / ev.sum()):.1f}%")
+                del S, V; free()
+            b = B[j].to(DEV)
+            for k, (idx, L) in enumerate(D.b):
+                y = (X[k].to(DEV).float() @ b).to(torch.float16).cpu().numpy()
+                for r, i in enumerate(idx):
+                    Fe[off[i]:off[i + 1], j] = y[r, :D.n[i]]
+        for l in range(LAYERS):
+            if l in TAPS:
+                tap(TAPS.index(l))
+            g = norms(A, l)
+            for names in (AT, FF):
+                w = {x: load(A, f"blk.{l}.{x}.weight") for x in names}
+                s = sp.load(l) if sp and names is FF and l in sp.l else None
+                for k in range(len(X)):
+                    x = X[k].to(DEV).float()
+                    X[k] = (att(x, g, w) if names is AT else ffn(x, g, w, s, D.ans(k) if s is not None else None)).to(BF).to("cpu")
+                del w, s; free()
+            if l % 13 == 12:
+                print(f"  {name} {l + 1}/{LAYERS}層 {time.time() - t0:.0f}秒", flush=True)
+        if not bf.exists():
+            save(B, bf)
+        O, on = head(T8, keep), A.w("output_norm.weight")
+        ti, tp = np.zeros((off[-1], TOP), np.int32), np.zeros((off[-1], TOP), np.float16)  # keep の中の番号、確率
+        for k, (idx, L) in enumerate(D.b):
+            for r, i in enumerate(idx):
+                a, m = max(0, int(D.p[i]) - 1), int(D.n[i])
+                for q in range(a, m, 256):
+                    e = min(m, q + 256)
+                    v, t = logp(lin(rms(X[k][r, q:e].to(DEV)) * on, O)).exp().topk(TOP, -1)
+                    ti[off[i] + q:off[i] + e], tp[off[i] + q:off[i] + e] = t.cpu().numpy(), v.float().cpu().numpy()
+        del O, X; free()
+        ids = np.concatenate([D.ids[i, :D.n[i]] for i in range(len(D.n))]).astype(np.int32)
+        with open(str(f) + ".part", "wb") as o:
+            np.savez(o, f=Fe, ids=np.maximum(pos[ids], 0).astype(np.int32), off=off, p=D.p, ja=D.ja, ti=ti, tp=tp)
+        os.replace(str(f) + ".part", f)
+        say(f"  {name}: 文章 {len(D.n)}本、{off[-1]}語 ({time.time() - t0:.0f}秒、{vram()})")
+
+
+# ---- 下書き係
+H, NH, KV, FFN = int(env("TR_H", "1024")), 16, 4, int(env("TR_FFN", "3072"))
+STEPS = 3  # 続けて予想する語数
+T0, TV, TD = 58.6, 8.6, float(env("TR_TD", "3"))  # 本体1回のミリ秒 (V141+e7 の測定から逆算)、確かめる語が1つ増えるごと、下書き1語 (仮)
+
+
+def rope_at(x, p):  # x: 組 x 頭 x 語 x 次元、p: 位置
+    D = x.shape[-1]
+    f = 10000.0 ** (-torch.arange(0, D, 2, device=x.device).float() / D)
+    t = p.float()[..., None] * f
+    c, s = torch.cos(t)[:, None], torch.sin(t)[:, None]
+    a, b = x[..., 0::2].float(), x[..., 1::2].float()
+    return torch.stack((a * c - b * s, a * s + b * c), -1).flatten(-2)
+
+
+class Net(torch.nn.Module):
+    def __init__(self, emb, out):
+        super().__init__()
+        n = torch.nn
+        lin_ = lambda a, b: n.Linear(a, b, bias=False)
+        self.emb = n.Parameter(emb, requires_grad=False)  # 単語の表は、本体のものを縮めて使う (動かさない)
+        self.fc = lin_(PK * len(TAPS), H)
+        self.q, self.k, self.v, self.o = lin_(2 * H, H), lin_(2 * H, H // NH * KV), lin_(2 * H, H // NH * KV), lin_(H, H)
+        self.gate, self.up, self.down = lin_(H, FFN), lin_(H, FFN), lin_(FFN, H)
+        self.n1, self.n2, self.n3, self.n4 = (n.Parameter(torch.ones(H)) for _ in range(4))
+        self.head = n.Parameter(out)
+        for m in (self.o, self.down):
+            n.init.normal_(m.weight, std=.02 / 2 ** .5)
+
+    def nrm(self, x, w):
+        x = x.float()
+        return x * torch.rsqrt((x ** 2).mean(-1, keepdim=True) + 1e-5) * w
+
+    def part(self, tok, g, p):  # 入口: 問い合わせ・鍵・中身
+        B, T = tok.shape
+        c = torch.cat((self.nrm(F.embedding(tok, self.emb), self.n1), self.nrm(g, self.n2)), -1)
+        q = rope_at(self.q(c).view(B, T, NH, -1).transpose(1, 2), p)
+        k = rope_at(self.k(c).view(B, T, KV, -1).transpose(1, 2), p).repeat_interleave(NH // KV, 1)
+        return q, k, self.v(c).view(B, T, KV, -1).transpose(1, 2).repeat_interleave(NH // KV, 1).float()
+
+    def rest(self, a, g):
+        B, T = g.shape[:2]
+        x = g + self.o(a.transpose(1, 2).reshape(B, T, H))
+        y = self.nrm(x, self.n3)
+        return x + self.down(F.silu(self.gate(y)) * self.up(y))
+
+    def forward(self, f, tok, steps=STEPS):
+        """f: 組 x 語 x (3*1024)、tok: 組 x 語。返り値: 歩ごとの隠れた値。歩 j の位置 i は、単語 i+2+j を予想する (単語 i+1+j までは正しいものを入れる)"""
+        B, T = tok.shape
+        p = torch.arange(T, device=tok.device)[None].expand(B, -1)
+        nx = F.pad(tok, (0, STEPS + 1))
+        g = self.fc(f)
+        q, k, v = self.part(nx[:, 1:T + 1], g, p)
+        h = self.rest(F.scaled_dot_product_attention(q, k, v, is_causal=True), g)
+        out, K1, V1, Ks, Vs = [h], k, v, [], []
+        low = torch.ones((T, T), dtype=torch.bool, device=tok.device).tril()
+        eye = torch.eye(T, dtype=torch.bool, device=tok.device)
+        for j in range(1, steps):  # j 語目: 本体の値の分 (位置 i まで) と、自分が予想した分だけを見る
+            q, k, v = self.part(nx[:, 1 + j:T + 1 + j], h, p + j)
+            Ks.append(k); Vs.append(v)
+            m = torch.cat([low] + [eye] * j, 1)
+            h = self.rest(F.scaled_dot_product_attention(q, torch.cat([K1] + Ks, 2), torch.cat([V1] + Vs, 2), attn_mask=m[None, None]), h)
+            out.append(h)
+        return out
+
+    def logits(self, h):
+        return F.linear(self.nrm(h, self.n4), self.head)
+
+
+def read(name):
+    z = np.load(DD / f"{name}.npz")
+    return {k: z[k] for k in z.files}
+
+
+def batches(S, bs, rng=None):
+    o = [(d, i) for d, s in enumerate(S) for i in range(len(s["p"]))]
+    n = np.array([S[d]["off"][i + 1] - S[d]["off"][i] for d, i in o])
+    r = np.argsort(n + (rng.uniform(0, 60, len(n)) if rng is not None else 0))
+    bl = [r[i:i + bs] for i in range(0, len(r), bs)]
+    for b in (rng.permutation(len(bl)) if rng is not None else range(len(bl))):
+        it = [o[i] for i in bl[b]]
+        L = max(n[i] for i in bl[b])
+        f, tok = np.zeros((len(it), L, len(TAPS) * PK), np.float16), np.zeros((len(it), L), np.int64)
+        ti, tp, mk = np.zeros((len(it), L + STEPS + 1, TOP), np.int64), np.zeros((len(it), L + STEPS + 1, TOP), np.float32), np.zeros((len(it), L + STEPS + 1), bool)
+        for r_, (d, i) in enumerate(it):
+            s = S[d]; a, e = s["off"][i], s["off"][i + 1]; m = e - a
+            f[r_, :m] = s["f"][a:e].reshape(m, -1); tok[r_, :m] = s["ids"][a:e]
+            ti[r_, :m], tp[r_, :m] = s["ti"][a:e], s["tp"][a:e]
+            mk[r_, max(1, int(s["p"][i]) - 1):m] = True  # 本体の予想がある位置 (答えの単語を予想するところ)
+        yield [torch.from_numpy(x).to(DEV) for x in (f, tok, ti, tp, mk)] + [np.array([S[d]["ja"][i] for d, i in it])]
+
+
+def train():
+    T8, z = Gguf(Q8), np.load(DATA)
+    keep = z["keep"]
+    tr = [read(p.stem) for p in sorted(DD.glob("tr*.npz"))]
+    val, ev = read("val"), read("ev")
+    # 下書き係が使う単語: 本体の予想によく出るもの
+    N = int(env("TR_WORDS", "20480"))
+    c = np.zeros(len(keep))
+    for s in tr:
+        np.add.at(c, s["ti"].ravel(), s["tp"].ravel().astype(np.float64))
+    d2t = np.sort(np.argsort(-c)[:N])
+    t2d = torch.full((len(keep),), -1, dtype=torch.long); t2d[torch.from_numpy(d2t)] = torch.arange(N); t2d = t2d.to(DEV)
+    # 単語の表と出口は、本体のものを縮めたところから始める
+    def small(W, take=None):  # 大きさをそろえた W (単語 x 6656) を H 個に縮める
+        S = torch.zeros((E, E), device=DEV)
+        for i in range(0, len(W), 8192):
+            y = W[i:i + 8192].to(DEV).float(); S.addmm_(y.T, y)
+        V = torch.linalg.eigh(S)[1][:, -H:]
+        w = torch.cat([(W[i:i + 8192].to(DEV).float() @ V) for i in range(0, len(W), 8192)])
+        return w / (w ** 2).mean().sqrt()
+    O = head(T8, keep)
+    out = small(O)[torch.from_numpy(d2t).to(DEV)] * .05
+    del O; free()
+    em = torch.cat([rms(T8.rows("token_embd.weight", keep[i:i + 1024])).to(BF).cpu() for i in range(0, len(keep), 1024)])
+    emb = small(em); del em; free()
+    frac, R = float(env("TR_FRAC", "1")), {}
+    if frac < 1:
+        for s in tr:
+            m = max(1, int(len(s["p"]) * frac)); s["p"], s["ja"], s["off"] = s["p"][:m], s["ja"][:m], s["off"][:m + 1]
+    torch.manual_seed(1); rng = np.random.default_rng(1)
+    with torch.enable_grad():
+        net = Net(emb, out.clone()).to(DEV)
+        # 入口の値の大きさをそろえる
+    ps = [p for p in net.parameters() if p.requires_grad]
+    say(f"下書き係の学習 (幅 {H}、使う単語 {N}、学習する数 {sum(p.numel() for p in ps) / 1e6:.0f}M、文章 {sum(len(s['p']) for s in tr)}本)")
+    opt = torch.optim.AdamW(ps, lr=1e-3, weight_decay=.02, betas=(.9, .95))
+    EP, BS = int(env("TR_EPOCHS", "12")), 8
+    total = EP * sum(-(-len(s["p"]) // BS) for s in tr); step, best, keep_ = 0, 1e9, None
+
+    def look(s):  # 本体の一番の予想と同じ単語を選べたか (歩ごと)。ja/en 別、自信つき
+        rec = []
+        for f, tok, ti, tp, mk, ja in batches([s], 8):
+            hs = net(f.float(), tok); T = tok.shape[1]
+            base = mk[:, 1:T + 1]
+            col, conf, same = [], [], []
+            for j, h in enumerate(hs):
+                cf, a = net.logits(h).float().softmax(-1).max(-1)
+                y = ti[:, 1 + j:T + 1 + j, 0]
+                col.append((torch.from_numpy(d2t).to(DEV)[a] == y) & mk[:, 1 + j:T + 1 + j]); conf.append(cf)
+                same.append((y == F.pad(tok, (0, STEPS + 2))[:, 2 + j:T + 2 + j]) & mk[:, 1 + j:T + 1 + j])  # 書かれている文が、本体の一番の予想と同じか
+            m = base
+            J = torch.from_numpy(np.asarray(ja, bool))[:, None].expand(-1, T).to(DEV)[m]
+            rec.append(torch.stack([J.float()] + [c[m].float() for c in col] + [c[m].float() for c in conf] + [c[m].float() for c in same], 1).cpu())
+        return torch.cat(rec).numpy()
+
+    def loss(s):  # 予想の外れ具合 (小さいほど良い)
+        a = b = 0.
+        for f, tok, ti, tp, mk, _ in batches([s], 8):
+            for j, h in enumerate(net(f.float(), tok)):
+                l, n = kd(h, ti, tp, mk, j)
+                a += float(l) * n; b += n
+        return a / b
+
+    def kd(h, ti, tp, mk, j):
+        T = h.shape[1]
+        m = mk[:, 1 + j:T + 1 + j]
+        t, p = t2d[ti[:, 1 + j:T + 1 + j][m]], tp[:, 1 + j:T + 1 + j][m]
+        p = torch.where(t >= 0, p, 0.)
+        q = F.log_softmax(net.logits(h[m]).float(), -1)
+        return -(p * q.gather(1, t.clamp_min(0))).sum(-1).mean(), int(m.sum())
+    t0 = time.time()
+    for ep in range(EP):
+        tot = []
+        net.train()
+        for f, tok, ti, tp, mk, _ in batches(tr, BS, rng):
+            for gr in opt.param_groups:
+                gr["lr"] = 1e-3 * min(1, (step + 1) / 50) * (.02 + .98 * .5 * (1 + np.cos(np.pi * step / total)))
+            with torch.enable_grad(), torch.autocast("cuda" if CUDA else "cpu", dtype=BF):
+                f = F.dropout(f.float(), .1)
+                l = sum(kd(h, ti, tp, mk, j)[0] * w for j, (h, w) in enumerate(zip(net(f, tok), (1, .7, .5))))
+            opt.zero_grad(); l.backward()
+            torch.nn.utils.clip_grad_norm_(ps, 1.)
+            opt.step(); step += 1; tot.append(float(l.detach()))
+        v = loss(val)
+        a = look(val)[:, 1].mean()
+        say(f"  {ep + 1}/{EP}回目  学習 {np.mean(tot):.3f}  確かめ {v:.3f}  1語目の当たり {100 * a:.1f}%  ({time.time() - t0:.0f}秒、{vram()})")
+        if v < best:
+            best, keep_ = v, {k: x.detach().cpu().clone() for k, x in net.state_dict().items() if k != "emb"}
+    net.load_state_dict(keep_, strict=False)
+    r = look(ev)
+    for nm, m in (("日本語", r[:, 0] > 0), ("英語・コード", r[:, 0] < 1), ("全部", r[:, 0] >= 0)):
+        q = r[m]
+        hit, cf, sm = (q[:, 1 + i * STEPS:1 + (i + 1) * STEPS] for i in range(3)); hit, sm = hit > 0, sm > 0
+
+        def run(th, K):  # 1回あたりの (進む語数, ミリ秒)。2語目からは、そこまで当たっていて、文も本体の予想どおりのところだけで見た割合を掛ける
+            gain, tm, go, ok = 1., T0, np.ones(len(q), bool), np.ones(len(q), bool)
+            pg = ph = 1.  # ここまで下書きを続けた割合、全部当たった割合
+            for j in range(K):
+                tm += TD * pg
+                c = cf[:, j] >= th
+                a_ = float(c[go].mean()) if go.any() else 0.; b_ = float((c & hit[:, j])[ok].mean()) if ok.any() else 0.
+                pg *= a_; ph *= b_
+                tm += TV * pg; gain += ph
+                go, ok = go & c & sm[:, j], ok & c & hit[:, j] & sm[:, j]
+            return gain, tm
+        ac = [run(0, k + 1)[0] - run(0, k)[0] for k in range(STEPS)]
+        say(f"{nm}: 当たり 1語目 {100 * ac[0]:.1f}%、2語続けて {100 * ac[1]:.1f}%、3語続けて {100 * ac[2]:.1f}%")
+        best_ = (0, 0, 0)
+        for th in np.arange(0, .95, .05):
+            for K in range(1, STEPS + 1):
+                g_, t_ = run(th, K)
+                if 1000 * g_ / t_ > best_[0]:
+                    best_ = 1000 * g_ / t_, th, K
+        say(f"    速さの見込み {best_[0]:.1f} tok/s (下書きなし {1000 / T0:.1f}、いまの言い回しの表つき 18.9。自信 {best_[1]:.2f} 以上、最大 {best_[2]}語)")
+        R[nm] = {"当たり": ac, "見込み": [float(x) for x in best_]}
+    J = json.loads(RES.read_text(encoding="utf-8")) if RES.exists() else {}
+    J[f"{NAME} 幅{H} 単語{N} 量{frac}"] = R
+    put(RES, json.dumps(J, ensure_ascii=False, indent=1))
+    if frac == 1:
+        save({"net": keep_, "emb": emb.cpu(), "d2t": d2t, "taps": TAPS, "H": H, "FFN": FFN, "KV": KV, "NH": NH}, DD / f"net-{H}-{N}.pt")
+
+
+def main():
+    begin()
+    DD.mkdir(parents=True, exist_ok=True)
+    {"collect": collect, "train": train}[env("TR_STAGE", "train")]()
+
+
+if __name__ == "__main__":
+    main()

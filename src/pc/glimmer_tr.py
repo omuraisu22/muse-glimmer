@@ -9,7 +9,8 @@ MODES = {"why": "glimmer_why",     # どこの圧縮が答えを悪くしてい�
          "watch": "glimmer_watch",  # 測定中のGPUの様子を記録する
          "est": "glimmer_est",     # 部品しぼりの、残りの見積もりを作り直す
          "grad": "glimmer_grad",   # 重みの行と単語が、最後の答えにどれだけ効くかを集める
-         "learn": "glimmer_learn"}  # 最後の答えを見ながら、倍率を学習する
+         "learn": "glimmer_learn",  # 最後の答えを見ながら、倍率を学習する
+         "draft": "glimmer_draft"}  # 自作の下書き係を作る
 
 if __name__ == "__main__":
     for k, v in list(os.environ.items()):  # 測定係は TR_ で始まる設定だけを渡せる
