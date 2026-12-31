@@ -3,6 +3,8 @@
 collect: 本体 (TR_BASE、例 V141+e7) に文章を読ませて、3つの層の途中の値と、次の単語の予想 (上位16個) をためる。
          途中の値は、層ごとに 6656個 → 1024個に縮めてためる (下書き係の入口の計算に、あとで掛け合わせて戻せる)
 train:   ためた値で下書き係を学習し、確かめ用の文章で当たる割合と、速さの見込みを出す
+export:  学習した下書き係を、llama.cpp で動く形 (loop/draft-名前.gguf) に書き出す
+speed:   本物の llama-server で、下書き係ありの速さを測る
 下書き係の約束 (llama.cpp の draft-eagle3): 位置 P には「単語 P+1 と、本体の位置 P の途中の値」を入れて、単語 P+2 を予想する。
 2語目からは、本体の値の代わりに、自分の1つ前の値を使う。"""
 from glimmer_core import *
@@ -304,10 +306,109 @@ def train():
         save({"net": keep_, "emb": emb.cpu(), "d2t": d2t, "taps": TAPS, "H": H, "FFN": FFN, "KV": KV, "NH": NH}, DD / f"net-{H}-{N}.pt")
 
 
+def q8(w):  # 32個ごとに倍率1つと 8bit
+    b = w.reshape(-1, 32).astype(np.float32)
+    s = np.abs(b).max(1) / 127
+    o = np.empty(len(b), np.dtype([("d", "<f2"), ("q", "i1", 32)]))
+    o["d"] = s; o["q"] = np.rint(b / np.where(s > 0, s, 1)[:, None]).clip(-127, 127)
+    return o.tobytes()
+
+
+def tokenizer_kv(path):  # 本体の gguf から、単語の一覧などの部分をそのまま写す
+    import struct
+    b = open(path, "rb").read(64 << 20)
+    p, out = 24, []
+    sz = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
+
+    def skip(p, t):
+        if t == 8:
+            return p + 8 + struct.unpack_from("<Q", b, p)[0]
+        if t == 9:
+            k, n = struct.unpack_from("<IQ", b, p); p += 12
+            if k in sz:
+                return p + n * sz[k]
+            for _ in range(n):
+                p = skip(p, k)
+            return p
+        return p + sz[t]
+    for _ in range(struct.unpack_from("<Q", b, 16)[0]):
+        a = p
+        n = struct.unpack_from("<Q", b, p)[0]; k = b[p + 8:p + 8 + n].decode(); p += 8 + n
+        t = struct.unpack_from("<I", b, p)[0]; p = skip(p + 4, t)
+        if k.startswith("tokenizer."):
+            out.append(b[a:p])
+    return out
+
+
+def export():
+    import struct
+    f = sorted(DD.glob("net-*.pt"), key=lambda q: q.stat().st_mtime)[-1]
+    S, B = torch.load(f, map_location="cpu", weights_only=False), torch.load(DD / "basis.pt", map_location="cpu")
+    N, h, ff, kv, nh = {k: v.float() for k, v in S["net"].items()}, S["H"], S["FFN"], S["KV"], S["NH"]
+    fc = torch.cat([N["fc.weight"][:, j * PK:(j + 1) * PK] @ B[j].T for j in range(len(S["taps"]))], 1)  # 縮める計算と入口をひとつに
+    T = [("fc.weight", fc, 1), ("output_norm.weight", N["n4"], 0), ("output.weight", N["head"], 8), ("token_embd.weight", S["emb"].float(), 8),
+         ("blk.0.attn_norm.weight", N["n1"], 0), ("blk.0.attn_norm_2.weight", N["n2"], 0), ("blk.0.ffn_norm.weight", N["n3"], 0),
+         ("blk.0.attn_q.weight", N["q.weight"], 8), ("blk.0.attn_k.weight", N["k.weight"], 8), ("blk.0.attn_v.weight", N["v.weight"], 8), ("blk.0.attn_output.weight", N["o.weight"], 8),
+         ("blk.0.ffn_gate.weight", N["gate.weight"], 8), ("blk.0.ffn_up.weight", N["up.weight"], 8), ("blk.0.ffn_down.weight", N["down.weight"], 8),
+         ("d2t", torch.from_numpy(np.asarray(S["d2t"], np.int64)), 27)]
+    s_ = lambda k: struct.pack("<Q", len(k.encode())) + k.encode()
+    u = lambda k, v: s_(k) + struct.pack("<II", 4, v)
+    fl = lambda k, v: s_(k) + struct.pack("<If", 6, v)
+    K = [s_("general.architecture") + struct.pack("<I", 8) + s_("eagle3"), s_("general.name") + struct.pack("<I", 8) + s_("glimmer-" + NAME),
+         u("eagle3.block_count", 1), u("eagle3.context_length", 131072), u("eagle3.embedding_length", h), u("eagle3.feed_forward_length", ff),
+         u("eagle3.attention.head_count", nh), u("eagle3.attention.head_count_kv", kv), fl("eagle3.attention.layer_norm_rms_epsilon", 1e-5), fl("eagle3.rope.freq_base", 10000.),
+         u("eagle3.target_hidden_size", E), s_("eagle3.target_layers") + struct.pack("<IIQ", 9, 5, len(S["taps"])) + struct.pack(f"<{len(S['taps'])}i", *S["taps"])]
+    K += tokenizer_kv(find(BASE.partition("+")[0]))
+    head_, data, off = b"", [], 0
+    for n, w, t in T:
+        a = w.numpy()
+        d = {0: lambda: a.astype("<f4").tobytes(), 1: lambda: a.astype("<f2").tobytes(), 8: lambda: q8(a), 27: lambda: a.astype("<i8").tobytes()}[t]()
+        head_ += s_(n) + struct.pack("<I", a.ndim) + struct.pack(f"<{a.ndim}Q", *a.shape[::-1]) + struct.pack("<IQ", t, off)
+        d += b"\0" * (-len(d) % 32); data.append(d); off += len(d)
+    b = b"GGUF" + struct.pack("<IQQ", 3, len(T), len(K)) + b"".join(K) + head_
+    o = ROOT / "loop" / f"draft-{NAME}.gguf"
+    with open(str(o) + ".part", "wb") as g:
+        g.write(b + b"\0" * (-len(b) % 32))
+        for d in data:
+            g.write(d)
+    os.replace(str(o) + ".part", o)
+    say(f"下書き係を書き出しました: {o.name} ({o.stat().st_size / 2**20:.0f}MB、{f.name})")
+
+
+def speed():
+    import glimmer_loop as L
+    L.FLAGS |= {"--spec-draft-p-min"}
+    j0 = json.loads((L.LOOP / env("TR_JOB", "job-197.json")).read_text(encoding="utf-8"))
+    J = json.loads(RES.read_text(encoding="utf-8")) if RES.exists() else {}
+    for c in env("TR_TRY", "none 99:3:0.45 0:3:0.45 99:1:0.3").split():
+        j = json.loads(json.dumps(j0))
+        if c != "none":
+            gl, n, pm = c.split(":")
+            j["args"].update({"--spec-type": "ngram-mod,ngram-cache,draft-eagle3", "--model-draft": f"draft-{NAME}.gguf", "-ngld": gl, "--spec-draft-n-max": n, "--spec-draft-p-min": pm})
+        if env("TR_ASK", ""):
+            j["ask"] = json.loads((L.LOOP / "job-186.json").read_text(encoding="utf-8"))["ask"]
+        try:
+            r = L.speed(j)
+        except L.Again:
+            sys.exit(4)
+        log = (L.LOOP / "server.log").read_text(encoding="utf-8", errors="replace")
+        st = [x[-260:] for x in log.splitlines() if "statistics" in x or "acceptance" in x]
+        bad = [x[-200:] for x in log.splitlines() if "error" in x.lower() or "failed" in x.lower()][:6]
+        R = {k: {q: r["result"][k].get(q) for q in ("predicted_per_second", "predicted_n", "draft_n", "draft_n_accepted", "predicted_ms")} for k in ("new", "edit")} if r["result"] else None
+        if r["answers"]:
+            a = r["answers"]
+            R = {**(R or {}), "質問の平均": sum(v["predicted_per_second"] for v in a) / len(a), "質問": [{q: v.get(q) for q in ("predicted_per_second", "predicted_n", "draft_n", "draft_n_accepted", "text")} for v in a]}
+        J[f"速さ {NAME} {c}" + (" 質問" if r["answers"] else "")] = {"結果": R, "記録": st, "エラー": bad, "gpu": r["gpu"]}
+        put(RES, json.dumps(J, ensure_ascii=False, indent=1))
+        say(f"下書き係 {c}: " + (f"会話 {R['new']['predicted_per_second']:.2f}、修正 {R['edit']['predicted_per_second']:.2f} tok/s、下書き {R['new']['draft_n']} 当たり {R['new']['draft_n_accepted']} / {R['new']['predicted_n']}語" if r["result"] else f"動きませんでした {bad}"))
+
+
 def main():
-    begin()
+    s = env("TR_STAGE", "train")
+    if s in ("collect", "train"):
+        begin()
     DD.mkdir(parents=True, exist_ok=True)
-    {"collect": collect, "train": train}[env("TR_STAGE", "train")]()
+    {"collect": collect, "train": train, "export": export, "speed": speed}[s]()
 
 
 if __name__ == "__main__":
