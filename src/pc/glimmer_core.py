@@ -382,7 +382,7 @@ def head(T8, keep):  # 出力の表 (Q8_0) から、使う単語の行だけ
 
 
 def score(D, X, T, on, O, new=None, pos=None):
-    """答えの単語について、元のモデル (T) とのずれ・一致。文章ごと。new: 新しい出力の倍率"""
+    """答えの単語について、元のモデル (T) とのずれ・一致。文章ごと。on: 元のモデルの出力の倍率、new: 測るモデルの出力の倍率 (学習したモデルでは元と違う)"""
     r = np.zeros((len(D.n), 3))
     for k, (idx, L) in enumerate(D.b):
         for j, i in enumerate(idx):

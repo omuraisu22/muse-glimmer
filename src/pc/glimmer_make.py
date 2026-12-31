@@ -5,6 +5,8 @@
 3. 新しいモデルのファイルを組み立てる (V110 の写し + 新しい重み)
 途中で止めても、次に起動すると続きから始まる。
 TR_GRAD=名前 を付けると、glimmer_grad.py が集めた「答えへの効き方」を使う (行ごとの重さ TR_ROW 乗、単語ごとの重さ TR_TOK 乗)。
+TR_CARRY=名前 を付けると、glimmer_learn.py がその名前で学習した倍率 (行ごと・256個ごと) を、目標の重みに掛けてから圧縮する (学習した分を引き継ぐ)。
+TR_FIX=1 を付けると、前の層までにたまったずれのうち、down の入力から当てられる分を、down の目標の重みに足して打ち消す (元のモデルも一緒に流す)。
 TR_RANGE=24-31 を付けると、その層だけ圧縮し直して、TR_BASE のモデルに入れたときのずれを測る (モデルは書き出さない)。
 TR_PICK=b0,b1,b2 を付けると、試しの結果から選ぶ用のずれが一番小さい設定を使う。先頭 (手がかりなし) より良いものがなければ、何もしないで終わる。"""
 import shutil
@@ -18,7 +20,8 @@ RES, TRY = ROOT / "loop" / "make-result.json", ROOT / "loop" / "try-result.json"
 GAMMA = float(env("TR_GAMMA", "0.5"))  # 大きな成分への偏りをどのくらい残すか
 ITERS, SWEEPS = int(env("TR_ITERS", "2")), int(env("TR_SWEEPS", "1"))  # SWEEPS: 全部の列を決めたあと、決め直す回数
 END = int(env("V2_END", str(LAYERS)))
-BASE, GRAD, RANGE = env("TR_BASE", "V110"), env("TR_GRAD", ""), env("TR_RANGE", "")
+BASE, GRAD, RANGE, CARRY = env("TR_BASE", "V110"), env("TR_GRAD", ""), env("TR_RANGE", ""), env("TR_CARRY", "")
+FIX = env("TR_FIX", "") == "1"
 ROW, TOK = float(env("TR_ROW", "1")), float(env("TR_TOK", "0.25"))
 MAG = [7, 13, 27, 36, 52, 65, 85, 127]  # 8段の大きさ (tr3-mag.h と同じ)
 UNIT = 127 / 2.131999969482422
@@ -159,6 +162,30 @@ def dense(b, dtype=BF):  # 入れ物 → 重み。GPU の計算 (tr3.cuh) と同
     return o
 
 
+def cancel(H, n, C, held, pn):
+    """H (n語の合計、逆順)、C: 打ち消したいずれと入力の関係 (6656 x 19968)。held(): 取っておいた文章の (入力, ずれ)。
+    ためし用の文章で一番当たる強さを選び、足す重みと、当たる割合を返す"""
+    H, C = H.cpu(), C.cpu(); free()
+    d, best = H.diagonal().mean(), (0., None, 0., 0.)
+    for lam in (.3, 1., 3., 10.):
+        h = H.to(DEV); h.diagonal().add_(lam * float(d))
+        L = torch.linalg.cholesky(h)
+        del h; free()
+        D = torch.cholesky_solve(C.to(DEV).T, L).T.to(BF).contiguous()
+        del L; free()
+        a = b = t = 0.
+        for y, r in held():
+            p = F.linear(y.to(BF), D).float() * pn; r = r * pn
+            a += float((p * r).sum()); b += float((p ** 2).sum()); t += float((r ** 2).sum())
+        k = min(max(a / max(b, 1e-30), 0.), 1.)
+        g = (2 * k * a - k * k * b) / t
+        if g > best[0]:
+            best = g, D.cpu(), k, lam
+        del D; free()
+    g, D, k, lam = best
+    return (D.to(DEV).float() * k if D is not None else None), g, k, lam
+
+
 def main():
     global ROW, TOK
     begin()
@@ -174,6 +201,7 @@ def main():
     DIR.mkdir(exist_ok=True)
     enc, A, T8 = Encoder(), Gguf(find(BASE)), Gguf(Q8)
     GR = torch.load(OUT / f"grad-{GRAD}.pt", map_location="cpu") if GRAD else None
+    CA = torch.load(OUT / CARRY / "best.pt", map_location="cpu") if CARRY else {}
     z = np.load(DATA)
     keep = z["keep"]
     if int(env("V2_TEST", "0")):
@@ -195,6 +223,12 @@ def main():
         uni = np.unique(np.concatenate([d.ids.ravel() for d in (cal, val, ev)]))
         eq = table([((A, pos[i]) if pos[i] >= 0 else (T8, i)) if small else (A, i) for i in uni], uni)
         l0, XC, XV, XE, info = 0, cal.embed(eq), val.embed(eq), ev.embed(eq), {}
+    XT, last = None, max((int(n.split(".")[1]) for n in todo), default=0)
+    if FIX:  # 元のモデルの状態
+        XT = torch.load(DIR / "teacher.pt") if (DIR / "teacher.pt").exists() else None
+        if XT is None:
+            u8 = np.unique(cal.ids)
+            XT = cal.embed(table([(T8, i) for i in u8], u8))
     t_all = time.time()
     for l in range(l0, END):
         t0 = time.time()
@@ -205,25 +239,67 @@ def main():
             for k in range(len(S)):
                 S[k] = att(S[k].to(DEV).float(), g, w).to(BF).to("cpu")
         del w; free()
+        if FIX and l <= last:  # 元のモデルも、この層の終わりまで進める
+            g8 = norms(T8, l)
+            for names, fn in ((AT, att), (FF, ffn)):
+                w = {x: T8.w(n_(x)).to(BF) for x in names}
+                for k in range(len(XT)):
+                    XT[k] = fn(XT[k].to(DEV).float(), g8, w).to(BF).to("cpu")
+                del w; free()
         w = {x: load(A, n_(x)).to(BF) for x in FF}
         yf = lambda D, S, k: (rms(S[k].to(DEV)) * g["ffn_norm"])[D.use(k)]  # 使う単語だけ (単語 × 6656)
+
+        def carry(w, l, x):  # 学習した倍率を引き継ぐ
+            q = CA.get(l, {})
+            if "d_" + x in q:
+                w.view(len(w), -1, 256).mul_(torch.exp(q["d_" + x].to(DEV) + q["s_" + x].to(DEV)[:, None]).to(w.dtype)[..., None])
+            return w
 
         def redo(xs, C, get):
             xs = [x for x in xs if n_(x) in todo]
             if not xs:
                 return
-            fc = None
+            fc, add = None, None
             if any(not (DIR / n_(x)).exists() for x in xs):
                 H, n = torch.zeros((C, C), device=DEV), 0
-                for k in range(len(XC)):
+                fix = FIX and xs == ["ffn_down"]
+
+                def batch(k):  # 重みをつけた入力。fix のときは、打ち消したいずれも
                     y = get(cal, XC, k).float()
+                    if fix:
+                        m = cal.use(k)
+                        d = F.linear(y.to(BF), wt8).float()
+                        r = (XT[k].to(DEV).float() - XC[k].to(DEV).float())[m] / g["post_ffw_norm"] * (d ** 2).mean(-1, keepdim=True).sqrt() - d
                     if GR and TOK:  # 答えによく効く単語を重くする (gate と up は同じ H を使うので、間をとる)
                         i_, L_ = cal.b[k]
                         a = torch.stack([GR["tok"][l, x][torch.from_numpy(i_), :L_].to(DEV)[cal.use(k)].clamp_min(1e-20).log() for x in xs]).mean(0)
-                        y = y * torch.exp(a * TOK / 2)[:, None] / GR["mid"][l, xs[0]] ** (TOK / 2)
+                        a = torch.exp(a * TOK / 2)[:, None] / GR["mid"][l, xs[0]] ** (TOK / 2)
+                        y = y * a
+                        if fix:
+                            r = r * a
                     if C > E:
                         y = y.flip(1)  # 大きいものは、はじめから逆順で作る
+                    return (y, r) if fix else (y, None)
+                ks = list(range(len(XC)))
+                if fix:
+                    wt8, Cx = carry(T8.w(n_("ffn_down")), l, "ffn_down").to(BF), torch.zeros((E, NF), device=DEV)
+                    out_ = ks[2::5]  # 強さを選ぶために取っておく文章
+                    for k in ks:
+                        if k not in out_:
+                            y, r = batch(k)
+                            H.addmm_(y.T, y); Cx.addmm_(r.T, y); n += len(y)
+                    del y, r; free()
+                    Hc, Cx = H.cpu(), Cx.cpu(); del H; free()
+                    add, g_, k_, lam_ = cancel(Hc, n, Cx, lambda: (batch(k) for k in out_), g["post_ffw_norm"])
+                    H = Hc.to(DEV); del Hc, Cx
+                    add = None if add is None else add.flip(1).cpu(); free()
+                    say(f"  {l}層  たまったずれのうち、打ち消せる分 {100 * g_:.1f}% (強さ {lam_}、倍率 {k_:.2f}、{vram()})")
+                    ks = out_
+                for k in ks:
+                    y = batch(k)[0]
                     H.addmm_(y.T, y); n += len(y)
+                if fix:
+                    del wt8, y; free()
                 H /= n
                 H = [ridge(H, .1, .2) if C > E else power(H, GAMMA)]
                 fc = Fac(H); free()
@@ -234,6 +310,9 @@ def main():
                 e0 = float(((ty @ w[x].float().T - r) ** 2).sum()) / s
                 p = DIR / n_(x)
                 if not p.exists():
+                    w8 = carry(w8, l, x)
+                    if add is not None:
+                        w8 += add.to(DEV)
                     b = encode(enc, w8, fc, GR["row"][l, x].to(DEV).clamp_min(1e-30) ** ROW if GR else None)
                     with open(str(p) + ".part", "wb") as o:
                         o.write(memoryview(b.cpu().numpy()).cast("B"))
@@ -255,19 +334,23 @@ def main():
         say(f"{l + 1}/{LAYERS}層 ({time.time() - t0:.0f}秒、あと約{(time.time() - t_all) / (l + 1 - l0) * (END - l - 1) / 60:.0f}分、{vram()})  " + "  ".join(m))
         if l % 4 == 3 or l == END - 1:
             save(dict(l=l + 1, c=XC, v=XV, e=XE, info=info), f)
+            if FIX and l < last:
+                save(XT, DIR / "teacher.pt")
     if END < LAYERS:
         return
     T = torch.load(OUT / "teacher.pt")
     pos = np.full(1 << 18, -1, np.int64); pos[keep] = np.arange(len(keep))
-    O, on = head(T8, keep), A.w("output_norm.weight")
-    rv, re_ = score(val, XV, T["val"], on, O, pos=pos), score(ev, XE, T["ev"], on, O, pos=pos)
+    O, on, new = head(T8, keep), T8.w("output_norm.weight"), A.w("output_norm.weight")
+    rv, re_ = score(val, XV, T["val"], on, O, new, pos), score(ev, XE, T["ev"], on, O, new, pos)
     del O; free()
     if RANGE:
         J = json.loads(TRY.read_text(encoding="utf-8")) if TRY.exists() else {}
-        J[NAME] = {"もと": BASE, "層": RANGE, "手がかり": GRAD, "行": ROW, "単語": TOK, "選ぶ用": rv.tolist(), "文章ごと": re_.tolist(), "誤差": info}
+        J[NAME] = {"もと": BASE, "層": RANGE, "手がかり": GRAD, "行": ROW, "単語": TOK, "引き継ぎ": CARRY, "打ち消し": FIX, "選ぶ用": rv.tolist(), "文章ごと": re_.tolist(), "誤差": info}
         put(TRY, json.dumps(J, ensure_ascii=False, indent=1))
-        say(f"試し {NAME} ({BASE} の {RANGE}層、行の重さ {ROW if GR else 'なし'}、単語の重さ {TOK if GR else 'なし'})  選ぶ用のずれ {rv[:, 0].mean():.4f}  採点用 {show(re_, ev.ja)}")
+        say(f"試し {NAME} ({BASE} の {RANGE}層、行の重さ {ROW if GR else 'なし'}、単語の重さ {TOK if GR else 'なし'}、引き継ぎ {CARRY or 'なし'}、打ち消し {'あり' if FIX else 'なし'})  選ぶ用のずれ {rv[:, 0].mean():.4f}  採点用 {show(re_, ev.ja)}")
         f.unlink()
+        if FIX and (DIR / "teacher.pt").exists():
+            (DIR / "teacher.pt").unlink()
         return
     R = {"名前": NAME, "選ぶ用": rv.tolist(), "文章ごと": re_.tolist(), "日本語か": ev.ja.tolist(), "誤差": info}
     put(RES, json.dumps(R, ensure_ascii=False, indent=1))

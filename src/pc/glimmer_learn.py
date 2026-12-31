@@ -178,7 +178,7 @@ def main():
     small = A.t["token_embd.weight"][0][1] == len(keep)
     tiny = int(env("V2_TEST", "0")) > 0
     val, ev = Docs(z, "val", pick=np.array([0, 9]) if tiny else None), Docs(z, "ev", pick=np.array([0, 20]) if tiny else None)
-    O, on = None, A.w("output_norm.weight")
+    O, on, on8 = None, A.w("output_norm.weight"), T8.w("output_norm.weight")  # on8: 元のモデルのほう (学習したモデルから始めると違う)
     G_ = {l: norms(A, l) for l in range(L0, LAYERS)}
     say(f"{BASE} の倍率を学習します ({L0}〜{LAYERS - 1}層、{CHUNK}本 × {ROUNDS}回)。はじめに重みを読みやすい形にします")
     W = {(l, x): Mat(A, nm(l, x), bool(EST) and l < KEEP and x in FF) for l in range(L0, LAYERS) for x in AT + FF}
@@ -232,14 +232,14 @@ def main():
             nxt, t0 = ex.submit(read, 0), time.time()
             for l in range(LAYERS):
                 raw = nxt.result(); nxt = ex.submit(read, l + 1) if l + 1 < LAYERS else None
-                g = norms(A, l)
+                g, g8 = norms(A, l), norms(T8, l)
                 for names, fn in ((AT, att), (FF, ffn)):
                     for S, get in ((T, lambda x: decode(raw.pop(x), *T8.t[nm(l, x)][:2]).to(BF)), (X, lambda x: A.w(nm(l, x)).to(BF))):
                         if S is X and l >= L0:
                             continue
                         w = {x: get(x) for x in names}
                         for k in range(len(S)):
-                            S[k] = fn(S[k].to(DEV).float(), g, w).to(BF).to("cpu")
+                            S[k] = fn(S[k].to(DEV).float(), g8 if S is T else g, w).to(BF).to("cpu")
                         del w; free()
                 if l % 13 == 12:
                     print(f"    元のモデルに読ませています {l + 1}/{LAYERS}層 {time.time() - t0:.0f}秒", flush=True)
@@ -258,7 +258,7 @@ def main():
                 del w, z_, p
         free()
         o = O.to(DEV)
-        r = score(D, X, T, on, o, new=on * torch.exp(P["on"]["on"]), pos=pos)
+        r = score(D, X, T, on8, o, new=on * torch.exp(P["on"]["on"]), pos=pos)
         del o; free()
         return r
 
@@ -315,7 +315,7 @@ def main():
             for i in range(0, n, 256):
                 with torch.enable_grad():
                     u, o = xs[i:i + 256].detach().requires_grad_(), P["on"]["on"].detach().requires_grad_()
-                    t = logp(lin(rms(ts[i:i + 256]) * on, Og)).detach()
+                    t = logp(lin(rms(ts[i:i + 256]) * on8, Og)).detach()
                     q = logp(lin(rms(u) * (on * torch.exp(o)), Og))
                     loss = (t.exp() * (t - q)).sum() / n
                     a, b = torch.autograd.grad(loss, (u, o))

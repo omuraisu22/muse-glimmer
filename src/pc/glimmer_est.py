@@ -242,8 +242,8 @@ def main():
         if l >= last and l % 13 == 12:
             print(f"  {l + 1}/{LAYERS}層", flush=True)
     T = torch.load(OUT / "teacher.pt")
-    O, on = head(T8, keep), A.w("output_norm.weight")
-    rv, re = score(val, XS[2], T["val"], on, O, pos=pos), score(ev, XS[3], T["ev"], on, O, pos=pos)
+    O, on, new = head(T8, keep), T8.w("output_norm.weight"), A.w("output_norm.weight")
+    rv, re = score(val, XS[2], T["val"], on, O, new, pos), score(ev, XS[3], T["ev"], on, O, new, pos)
     say(f"{BASE}＋見積もり {NAME} (R={RANK})  選ぶ用のずれ {rv[:, 0].mean():.4f}  採点用 {show(re, ev.ja)}")
     J = json.loads(RES.read_text(encoding="utf-8")) if RES.exists() else {}
     J[NAME] = {"もと": BASE, "R": RANK, "bit": BITS, "層ごと": R_, "選ぶ用": rv.tolist(), "文章ごと": re.tolist()}

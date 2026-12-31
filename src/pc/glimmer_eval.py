@@ -46,9 +46,9 @@ def main():
                 del w, zs; free()
             if l % 13 == 12:
                 print(f"  {k} {l + 1}/{LAYERS}層 {time.time() - t0:.0f}秒", flush=True)
-        O, on = head(T8, keep), A.w("output_norm.weight")
-        r = score(ev, XE, T["ev"], on, O, pos=pos)
-        R[k] = {"文章ごと": r.tolist(), "選ぶ用": score(val, XV, T["val"], on, O, pos=pos).tolist(), "GB": p.stat().st_size / 2**30}
+        O, on, new = head(T8, keep), T8.w("output_norm.weight"), A.w("output_norm.weight")
+        r = score(ev, XE, T["ev"], on, O, new, pos)
+        R[k] = {"文章ごと": r.tolist(), "選ぶ用": score(val, XV, T["val"], on, O, new, pos).tolist(), "GB": p.stat().st_size / 2**30}
         R["日本語か"] = ev.ja.tolist()
         del O; free()
         put(RES, json.dumps(R, ensure_ascii=False, indent=1))
