@@ -1,0 +1,8 @@
+set(CMAKE_SYSTEM_NAME Windows)
+set(CMAKE_SYSTEM_PROCESSOR AMD64)
+set(CMAKE_C_COMPILER /home/claude/w1/zcc)
+set(CMAKE_CXX_COMPILER /home/claude/w1/zcxx)
+set(CMAKE_AR /home/claude/w1/zar)
+set(CMAKE_RANLIB /home/claude/w1/zranlib)
+set(CMAKE_RC_COMPILER /home/claude/w1/zrc)
+set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)

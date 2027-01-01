@@ -1,0 +1,5 @@
+foreach(t ggml ggml-base)
+  add_library(ggml::${t} INTERFACE IMPORTED GLOBAL)
+  set_target_properties(ggml::${t} PROPERTIES INTERFACE_INCLUDE_DIRECTORIES /home/claude/lc/ggml/include INTERFACE_LINK_LIBRARIES "/home/claude/w1/libggml.dll.a;/home/claude/w1/libggml-base.dll.a")
+endforeach()
+set(GGML_VERSION 1.3.0)

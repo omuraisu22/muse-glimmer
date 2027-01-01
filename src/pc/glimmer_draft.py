@@ -422,28 +422,42 @@ def export():
 
 def speed():
     import glimmer_loop as L
-    L.FLAGS |= {"--spec-draft-p-min"}
+    L.FLAGS |= {"--spec-draft-p-min", "-td", "-tbd", "-lv"}
+    L.ENV |= {"LLAMA_GRAPH_REUSE_DISABLE", "KMP_BLOCKTIME", "MUSE_SLOTS", "MUSE_DRAFT", "MUSE_DRAFT_T", "MUSE_DRAFT_WIN"}
+    exe = env("TR_EXE", "")  # loop に置いた自作の llama-server を使う (公式のものは変えない)
+    if exe:
+        import glimmer_fast as gf
+        import shutil
+        L.TR.mkdir(exist_ok=True); shutil.copy2(L.safe(exe), L.TR / "muse-server.exe"); gf.SERVER = L.TR / "muse-server.exe"
     j0 = json.loads((L.LOOP / env("TR_JOB", "job-197.json")).read_text(encoding="utf-8"))
     J = json.loads(RES.read_text(encoding="utf-8")) if RES.exists() else {}
     for c in env("TR_TRY", "none 99:3:0.45 0:3:0.45 99:1:0.3").split():
         j = json.loads(json.dumps(j0))
-        if c != "none":
-            gl, n, pm = c.split(":")
+        c_, _, ex = c.partition("/")  # 「/」のあとは、追加の設定 (小文字は llama-server の設定、大文字は環境変数)。例 0:1:0.4/-td=6,KMP_BLOCKTIME=0
+        for kv in ex.split(",") if ex else []:
+            k, v = kv.split("=")
+            j["env" if k[0].isupper() else "args"][k] = v
+        if c_ != "none":
+            gl, n, pm = c_.split(":")
             j["args"].update({"--spec-type": "ngram-mod,ngram-cache,draft-eagle3", "--model-draft": f"draft-{NAME}.gguf", "-ngld": gl, "--spec-draft-n-max": n, "--spec-draft-p-min": pm})
         if env("TR_ASK", ""):
             j["ask"] = json.loads((L.LOOP / "job-186.json").read_text(encoding="utf-8"))["ask"]
+        lf = L.LOOP / "server.log"; at = lf.stat().st_size if lf.exists() else 0
         try:
             r = L.speed(j)
         except L.Again:
             sys.exit(4)
-        log = (L.LOOP / "server.log").read_text(encoding="utf-8", errors="replace")
+        with open(lf, "rb") as g:  # この回の分だけ読む
+            g.seek(at if lf.stat().st_size >= at else 0); log = g.read().decode("utf-8", "replace")
+        if "-lv" in ex:
+            (L.LOOP / "draft-trace.log").write_text(log[-6000000:], encoding="utf-8")
         st = [x[-260:] for x in log.splitlines() if "statistics" in x or "acceptance" in x]
         bad = [x[-200:] for x in log.splitlines() if "error" in x.lower() or "failed" in x.lower()][:6]
         R = {k: {q: r["result"][k].get(q) for q in ("predicted_per_second", "predicted_n", "draft_n", "draft_n_accepted", "predicted_ms")} for k in ("new", "edit")} if r["result"] else None
         if r["answers"]:
             a = r["answers"]
             R = {**(R or {}), "質問の平均": sum(v["predicted_per_second"] for v in a) / len(a), "質問": [{q: v.get(q) for q in ("predicted_per_second", "predicted_n", "draft_n", "draft_n_accepted", "text")} for v in a]}
-        J[f"速さ {NAME} {c}" + (" 質問" if r["answers"] else "")] = {"結果": R, "記録": st, "エラー": bad, "gpu": r["gpu"]}
+        J[f"速さ {NAME} {c}{' 自作' if exe else ''}" + (" 質問" if r["answers"] else "")] = {"結果": R, "記録": st, "エラー": bad, "gpu": r["gpu"]}
         put(RES, json.dumps(J, ensure_ascii=False, indent=1))
         say(f"下書き係 {c}: " + (f"会話 {R['new']['predicted_per_second']:.2f}、修正 {R['edit']['predicted_per_second']:.2f} tok/s、下書き {R['new']['draft_n']} 当たり {R['new']['draft_n_accepted']} / {R['new']['predicted_n']}語" if r["result"] else f"動きませんでした {bad}"))
 
