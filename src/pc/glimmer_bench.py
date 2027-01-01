@@ -120,7 +120,13 @@ def aime():
         assert n == 1, x
     Q = [json.loads(x) for x in L.safe("aime2026.jsonl").read_text(encoding="utf-8").splitlines() if x.strip()]
     done = {json.loads(x)["i"]: json.loads(x) for x in out.read_text(encoding="utf-8").splitlines() if x.strip()} if out.exists() else {}
-    if len(done) < len(Q):
+    todo = range(len(Q))
+    if env("TR_AGAIN", ""):  # 前の結果のうち、長すぎて途中で終わった問題だけを解き直す
+        todo = [d["i"] for d in map(json.loads, L.safe(env("TR_AGAIN", "")).read_text(encoding="utf-8").splitlines()) if d["end"] == "length"]
+    if env("TR_KV", ""):  # 会話の記録の細かさ
+        kv = {"4": "q4_0", "8": "q8_0"}[env("TR_KV", "")]
+        cmd = re.sub(r"(-ct[kv]) \S+", lambda m: f"{m[1]} {kv}", cmd)
+    if len(done) < len(todo):
         p = subprocess.Popen(cmd, env=e, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         def act(why):  # ゲームが始まったか、止める合図。サーバーを止めて、あとで続きから
             p.kill(); print("    休みます" if why != "stop" else "    止めます", flush=True); os._exit(3 if why == "stop" else 4)
@@ -138,7 +144,7 @@ def aime():
                     pass
                 time.sleep(1)
             for i, q in enumerate(Q):
-                if i in done:
+                if i in done or i not in todo:
                     continue
                 b = json.dumps({"messages": [{"role": "user", "content": q["problem"] + "\n\nSolve this problem. The answer is an integer from 0 to 999. Put your final answer within \\boxed{}."}],
                                 "max_tokens": lim, "seed": 1, "cache_prompt": False, "chat_template_kwargs": {"reasoning_strength": eff, "reasoning_effort": eff}}).encode()
@@ -154,7 +160,7 @@ def aime():
                 say(f"AIME {i + 1}/{len(Q)}: {'正解' if d['ok'] else '不正解'}{'（長すぎて途中で終わり）' if d['end'] == 'length' else ''} {d['n']}語 {d['tps']:.1f} tok/s  ここまで {sum(x['ok'] for x in done.values())}/{len(done)}")
         finally:
             p.kill(); p.wait()
-    say(f"AIME 2026: {sum(x['ok'] for x in done.values())}/{len(Q)} 正解、途中で終わり {sum(x['end'] == 'length' for x in done.values())}")
+    say(f"AIME 2026: {sum(x['ok'] for x in done.values())}/{len(todo)} 正解、途中で終わり {sum(x['end'] == 'length' for x in done.values())}")
 
 
 def bat():
