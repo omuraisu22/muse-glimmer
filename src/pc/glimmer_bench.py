@@ -27,6 +27,8 @@ def main():
         return kld()
     if env("TR_STAGE", "") == "bat":
         return bat()
+    if env("TR_STAGE", "") == "aime":
+        return aime()
     wait()
     L.setup_tr("select-12.dll", "cudart-tr1.dll")
     exe = L.TR / "muse-replay.exe"
@@ -86,13 +88,9 @@ def kld():
     L.swap(L.safe("select-12.dll"), L.TR / "ggml-cpu-alderlake.dll")
 
 
-def bat():
-    """会話用の起動ファイル (TR_BAT) を、画面を出さずに同じ設定で動かして、ちゃんと答えるか、速さはいくつかを見る"""
-    import json, re, urllib.request
-    wait()
-    name = env("TR_BAT", "")
-    if not re.fullmatch(r"Glimmer-[\w-]+\.bat", name):
-        raise ValueError("使えない名前")
+def read_bat(name):
+    """起動ファイルから、環境変数と llama-server の命令を読む"""
+    import re
     e, cmd = dict(os.environ), None
     full = lambda x: re.sub(r"%(\w+)%", lambda m: e.get(m[1], ""), x)
     for x in (L.LOOP.parent / name).read_text(encoding="ascii").splitlines():
@@ -103,6 +101,70 @@ def bat():
             _, _, a, b = x.split()[:4]; shutil.copy2(a, b)
         elif "muse-server" in x and " -m " in x:
             cmd = x
+    return e, cmd
+
+
+def aime():
+    """起動ファイル (TR_BAT) のモデルに、AIME 2026 の30問を解かせる。1問ごとに loop/TR_OUT へ記録し、途中で止まっても続きから始める。
+    会話の長さは TR_CTX、CPU で計算する層は TR_NCF、考える強さは TR_EFFORT"""
+    import json, re, urllib.request
+    wait()
+    name = env("TR_BAT", "")
+    if not re.fullmatch(r"Glimmer-[\w-]+\.bat", name):
+        raise ValueError("使えない名前")
+    e, cmd = read_bat(name)
+    ctx, lim, eff = int(env("TR_CTX", "32768")), int(env("TR_MAX", "30000")), env("TR_EFFORT", "xhigh")
+    out, log = L.safe(env("TR_OUT", "aime-v141.jsonl")), L.LOOP / "aime-server.log"
+    for x, y in ((r"--log-file \S+", f"--log-file {log}"), (r"--port 8080", "--port 8081"), (r"-c \d+", f"-c {ctx}"), (r"-ncffn \d+", f"-ncffn {int(env('TR_NCF', '12'))}")):
+        cmd, n = re.subn(x, lambda _: y, cmd)
+        assert n == 1, x
+    Q = [json.loads(x) for x in L.safe("aime2026.jsonl").read_text(encoding="utf-8").splitlines() if x.strip()]
+    done = {json.loads(x)["i"]: json.loads(x) for x in out.read_text(encoding="utf-8").splitlines() if x.strip()} if out.exists() else {}
+    if len(done) < len(Q):
+        p = subprocess.Popen(cmd, env=e, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        def act(why):  # ゲームが始まったか、止める合図。サーバーを止めて、あとで続きから
+            p.kill(); print("    休みます" if why != "stop" else "    止めます", flush=True); os._exit(3 if why == "stop" else 4)
+        L.rest.watch(act)
+        u = "http://127.0.0.1:8081"
+        try:
+            t = time.time()
+            while True:
+                if p.poll() is not None or time.time() - t > 300:
+                    raise RuntimeError(f"起動できません {p.returncode}")
+                try:
+                    if urllib.request.urlopen(u + "/health", timeout=2).status == 200:
+                        break
+                except OSError:
+                    pass
+                time.sleep(1)
+            for i, q in enumerate(Q):
+                if i in done:
+                    continue
+                b = json.dumps({"messages": [{"role": "user", "content": q["problem"] + "\n\nSolve this problem. The answer is an integer from 0 to 999. Put your final answer within \\boxed{}."}],
+                                "max_tokens": lim, "seed": 1, "cache_prompt": False, "chat_template_kwargs": {"reasoning_strength": eff, "reasoning_effort": eff}}).encode()
+                r = json.load(urllib.request.urlopen(urllib.request.Request(u + "/v1/chat/completions", b, {"Content-Type": "application/json"}), timeout=7200))
+                c, k = r["choices"][0], r["timings"]
+                say_ = c["message"].get("content") or ""
+                g = re.findall(r"\\boxed\{[^0-9{}]*0*([0-9]+)[^0-9{}]*\}", say_)
+                d = {"i": i, "ok": bool(g) and int(g[-1]) == int(q["answer"]), "got": g[-1] if g else None, "answer": int(q["answer"]), "end": c["finish_reason"], "n": k["predicted_n"],
+                     "tps": k["predicted_per_second"], "think": c["message"].get("reasoning_content") or "", "say": say_}
+                with open(out, "a", encoding="utf-8") as f:
+                    f.write(json.dumps(d, ensure_ascii=False) + "\n")
+                done[i] = d
+                say(f"AIME {i + 1}/{len(Q)}: {'正解' if d['ok'] else '不正解'}{'（長すぎて途中で終わり）' if d['end'] == 'length' else ''} {d['n']}語 {d['tps']:.1f} tok/s  ここまで {sum(x['ok'] for x in done.values())}/{len(done)}")
+        finally:
+            p.kill(); p.wait()
+    say(f"AIME 2026: {sum(x['ok'] for x in done.values())}/{len(Q)} 正解、途中で終わり {sum(x['end'] == 'length' for x in done.values())}")
+
+
+def bat():
+    """会話用の起動ファイル (TR_BAT) を、画面を出さずに同じ設定で動かして、ちゃんと答えるか、速さはいくつかを見る"""
+    import json, re, urllib.request
+    wait()
+    name = env("TR_BAT", "")
+    if not re.fullmatch(r"Glimmer-[\w-]+\.bat", name):
+        raise ValueError("使えない名前")
+    e, cmd = read_bat(name)
     log = L.LOOP / "bat-test.log"
     cmd = re.sub(r"--log-file \S+", lambda _: f"--log-file {log}", cmd)
     p = subprocess.Popen(cmd, env=e, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
