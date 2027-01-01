@@ -26,10 +26,27 @@ def main():
     R = json.loads(RES.read_text(encoding="utf-8")) if RES.exists() else {}
     for k in env("TR_LIST", "IQ3").split(","):
         p, _, sparse = k.partition("+")  # +20 = 「効いている部品だけ」の計算つき、+名前 = 見積もりを作り直したもの (est-名前.pt)
-        p = find(p)
+        p = Path(r"D:\MuseWorkspace\ora19") if p == "ORA19" else find(p)
         if k in R or p is None:
             say(f"{k}: {'測定ずみ' if k in R else 'ファイルが見つかりません'}"); continue
-        A, t0 = Gguf(p), time.time()
+        t0 = time.time()
+        if p.is_dir():  # Ora の形式 (safetensors)
+            from glimmer_ora import Ora
+            A = Ora(p, T8, DEV, decode)
+            for x in ("blk.0.attn_norm", "blk.30.post_ffw_norm", "output_norm"):
+                print(f"  {x}: 元との差の最大 {float((A.w(x + '.weight') - T8.w(x + '.weight')).abs().max()):.1e}", flush=True)
+            r8, r1 = T8.rows("token_embd.weight", [1000, 50000]), A.rows("token_embd.weight", [1000, 50000])
+            for l in (0, 30):
+                e_ = {}
+                for x in AT + FF:
+                    q8, q1 = T8.w(f"blk.{l}.{x}.weight").float(), A.w(f"blk.{l}.{x}.weight").float()
+                    e_[x] = round(float(((q1 - q8) ** 2).sum() / (q8 ** 2).sum()), 3); del q8, q1; free()
+                print(f"  {l}層 元との誤差: {e_}", flush=True)
+                if max(e_.values()) > .5:
+                    raise RuntimeError("読み方が合っていません")
+            print(f"  単語の表: 元との誤差 {float(((r1 - r8) ** 2).sum() / (r8 ** 2).sum()):.3f}", flush=True)
+        else:
+            A = Gguf(p)
         small = A.t["token_embd.weight"][0][1] == len(keep)
         e = table([((A, pos[i]) if pos[i] >= 0 else (T8, i)) if small else (A, i) for i in uni], uni)
         XE, XV, sp = ev.embed(e), val.embed(e), Sparse(SPARSE, OUT / f"est-{sparse}.pt" if sparse != "20" else None) if sparse else None
@@ -48,7 +65,7 @@ def main():
                 print(f"  {k} {l + 1}/{LAYERS}層 {time.time() - t0:.0f}秒", flush=True)
         O, on, new = head(T8, keep), T8.w("output_norm.weight"), A.w("output_norm.weight")
         r = score(ev, XE, T["ev"], on, O, new, pos)
-        R[k] = {"文章ごと": r.tolist(), "選ぶ用": score(val, XV, T["val"], on, O, new, pos).tolist(), "GB": p.stat().st_size / 2**30}
+        R[k] = {"文章ごと": r.tolist(), "選ぶ用": score(val, XV, T["val"], on, O, new, pos).tolist(), "GB": (A.size_all() if p.is_dir() else p.stat().st_size) / 2**30}
         R["日本語か"] = ev.ja.tolist()
         del O; free()
         put(RES, json.dumps(R, ensure_ascii=False, indent=1))
@@ -56,6 +73,8 @@ def main():
 
 
 def load(A, nm):  # V130 などの、自作の形式の FFN も読む
+    if Path(A.path).is_dir():
+        return A.w(nm)
     d, t, _ = A.t[nm]
     if t == 16 and ".ffn_" in nm and "-TR-" in str(A.path):
         from glimmer_make import dense
