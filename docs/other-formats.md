@@ -45,3 +45,14 @@
 ## 8〜9GB台の Glimmer（Muse が見つけたもの、元のページで確認）
 - [bitizer](https://huggingface.co/bitizer/Muse-Glimmer-1.5-30B-GGUF)：8.70GB で、ずれは Wikipedia 0.1492 / C++ 0.0929 / 会話 0.2738（Q8_0 と比較、作者の測定）。Muse の数字と一致
 - [Me-Daniel](https://huggingface.co/Me-Daniel/Muse-Glimmer-1.5-30B-GGUF)：確認できたのは 9.1 / 9.8 / 12.4GB。Muse の言う 8.88GB と 8.37GB は、読めた 12/23 の時点のページにはなかった
+
+## Ora 1.9bpw（2027-01-01 に調べたもの。有力な候補）
+[oracomputing/Muse-Glimmer-1.5-30B-Ora-1.9bpw-OR](https://huggingface.co/oracomputing/Muse-Glimmer-1.5-30B-Ora-1.9bpw-OR)（Apache 2.0、6.61GB）。数字は配布ページのもの。
+
+- 中身は EXL3 のトレリス（回転つき、mul1 の表）。重み1枚ごとに 1.5〜4bit を割り当てている。入口は IQ2_XXS（回転つき）、出口は 2bit
+- ずれ（KL）は全体 0.1189。測る文章が違うので、うちの V141（日本語 0.168、英語・コード 0.094）とは直接くらべられない
+- 公式の動かし方は Linux の vLLM か、ExLlamaV3（6.94GB）。どちらも GPU に全部のせる前提なので、6GB にはそのままでは入らない
+
+うちの仕組みにのせた場合の見積もり：層の重みは約 5.93GB（全体 − 入口 0.35 − 出口 0.34）。V141 は今 GPU に約 5.69GB のせているので、CPU に置く FFN は 11層 → 3〜5層ですむ。
+CPU の計算が約 9ms 減る。GPU の読み方が今と同じ速さなら約 24 tok/s、3割遅いと今と同じくらい（どちらも計算だけで、未測定）。
+作るもの：EXL3 の読み方（1.5・2・2.5・3・3.5・4bit と回転）を行う GPU の計算、CPU 側の数層ぶんの形式、単語をしぼった出口。
