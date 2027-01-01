@@ -3695,6 +3695,19 @@ enum ggml_status ggml_graph_compute(struct ggml_cgraph * cgraph, struct ggml_cpl
     int n_threads                               = cplan->n_threads;
     struct ggml_threadpool * threadpool = cplan->threadpool;
 
+#ifdef GGML_USE_OPENMP
+    // MUSE: 重いかけ算のない小さな計算 (最初の単語の表引きなど) は、1スレッドですぐに終わらせる
+    if (n_threads > 1 && cgraph->n_nodes <= 6) {
+        int64_t big = 0;
+        for (int i = 0; i < cgraph->n_nodes; i++) {
+            const struct ggml_tensor * t = cgraph->nodes[i];
+            if (t->op == GGML_OP_MUL_MAT || t->op == GGML_OP_MUL_MAT_ID || t->op == GGML_OP_FLASH_ATTN_EXT) { big = INT64_MAX; break; }
+            big += ggml_nelements(t);
+        }
+        if (big <= 65536) n_threads = 1;
+    }
+#endif
+
     bool disposable_threadpool = false;
 
     if (threadpool == NULL) {

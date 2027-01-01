@@ -33,6 +33,52 @@ index 419a0eb..101752f 100644
  constexpr int draft_min_sample_size_strict[LLAMA_NGRAM_MAX] = { 4,  3,  2,  2};
  constexpr int     draft_min_percent_strict[LLAMA_NGRAM_MAX] = {75, 66, 66, 66};
  
+diff --git a/common/sampling.cpp b/common/sampling.cpp
+index 078bfd9..ba54aca 100644
+--- a/common/sampling.cpp
++++ b/common/sampling.cpp
+@@ -131,6 +131,8 @@ struct common_sampler {
+         llama_sampler_reset(chain);
+     }
+ 
++    bool few = []() { const char * e = getenv("MUSE_FEW"); return !e || atoi(e) != 0; }();
++
+     void set_logits(struct llama_context * ctx, int idx) {
+         const float *       sampled_probs  = llama_get_sampled_probs_ith     (ctx, idx);
+         const float *       sampled_logits = llama_get_sampled_logits_ith    (ctx, idx);
+@@ -156,9 +158,29 @@ struct common_sampler {
+         } else {
+             const auto * logits = llama_get_logits_ith(ctx, idx);
+             GGML_ASSERT(logits != nullptr);
+-            cur.resize(n_vocab);
+-            for (llama_token token_id = 0; token_id < n_vocab; token_id++) {
+-                cur[token_id] = llama_token_data{token_id, logits[token_id], 0.0f};
++            // MUSE: 一番大きい値から離れた単語は、はじめから入れない (上位64個のくじ引きには出てこない)。文法や考える長さの決まりがあるときは全部入れる
++            cur.clear();
++            if (few && !grmr && !rbudget && n_vocab > 4096) {
++                float mx = -INFINITY;
++                for (int i = 0; i < n_vocab; i++) { mx = std::max(mx, logits[i]); }
++                for (float gap : { 6.0f, 12.0f }) {
++                    cur.clear();
++                    const float th = mx - gap;
++                    for (int i = 0; i + 32 <= n_vocab; i += 32) {
++                        float m = -INFINITY;
++                        for (int j = 0; j < 32; j++) { m = std::max(m, logits[i + j]); }
++                        if (m < th) { continue; }
++                        for (int j = 0; j < 32; j++) { if (logits[i + j] >= th) { cur.push_back({ i + j, logits[i + j], 0.0f }); } }
++                    }
++                    for (int i = n_vocab / 32 * 32; i < n_vocab; i++) { if (logits[i] >= th) { cur.push_back({ i, logits[i], 0.0f }); } }
++                    if (cur.size() >= 512) { break; }
++                }
++            }
++            if (cur.size() < 512) {
++                cur.resize(n_vocab);
++                for (llama_token token_id = 0; token_id < n_vocab; token_id++) {
++                    cur[token_id] = llama_token_data{token_id, logits[token_id], 0.0f};
++                }
+             }
+         }
+ 
 diff --git a/common/speculative.cpp b/common/speculative.cpp
 index 79ca8d5..828a794 100644
 --- a/common/speculative.cpp
@@ -189,6 +235,18 @@ index 79ca8d5..828a794 100644
          const int32_t n_rows = verify_g_rows[seq_id];
          if (n_rows <= 0) {
              return;
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+index 1638cd8..91c1194 100644
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -78,3 +78,7 @@ if (BUILD_SHARED_LIBS)
+     target_compile_definitions(llama PRIVATE LLAMA_BUILD)
+     target_compile_definitions(llama PUBLIC  LLAMA_SHARED)
+ endif()
++
++# MUSE: 段取り係 (時間の記録つき)
++target_sources(llama PRIVATE muse-sched.cpp muse-sched-c.c)
++target_include_directories(llama PRIVATE ${PROJECT_SOURCE_DIR}/ggml/src)
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
 index fdbf11f..7d0f7d2 100644
 --- a/src/llama-context.cpp

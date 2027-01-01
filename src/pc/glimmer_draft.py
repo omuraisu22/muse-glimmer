@@ -476,7 +476,7 @@ def export():
 def speed():
     import glimmer_loop as L
     L.FLAGS |= {"--spec-draft-p-min", "-td", "-tbd", "-lv", "--no-op-offload"}
-    L.ENV |= {"LLAMA_GRAPH_REUSE_DISABLE", "KMP_BLOCKTIME", "MUSE_SLOTS", "MUSE_DRAFT", "MUSE_DRAFT_T", "MUSE_DRAFT_WIN", "MUSE_SPLIT_LOG"}
+    L.ENV |= {"LLAMA_GRAPH_REUSE_DISABLE", "KMP_BLOCKTIME", "MUSE_SLOTS", "MUSE_DRAFT", "MUSE_DRAFT_T", "MUSE_DRAFT_WIN", "MUSE_SPLIT_LOG", "MUSE_PF", "MUSE_FEW"}
     import socket
     told = False
     while True:  # 会話用の Glimmer が開いているあいだは待つ (両方動くと GPU メモリがあふれる)
@@ -508,9 +508,11 @@ def speed():
     J = json.loads(RES.read_text(encoding="utf-8")) if RES.exists() else {}
     for c in env("TR_TRY", "none 99:3:0.45 0:3:0.45 99:1:0.3").split():
         j = json.loads(json.dumps(j0))
+        if env("TR_DLL", ""):
+            j["dll"] = env("TR_DLL", "")
         c_, _, ex = c.partition("/")  # 「/」のあとは、追加の設定 (小文字は llama-server の設定、大文字は環境変数)。例 0:1:0.4/-td=6,KMP_BLOCKTIME=0
         for kv in ex.split(",") if ex else []:
-            k, v = kv.split("=")
+            k, v = kv.split("=", 1); v = v.replace("+", ",")
             j["env" if k[0].isupper() else "args"][k] = v
         if "MUSE_SPLIT_LOG" in j["env"]:
             j["env"]["MUSE_SPLIT_LOG"] = str(L.LOOP / j["env"]["MUSE_SPLIT_LOG"])
@@ -538,6 +540,9 @@ def speed():
                     say(f"    {h[1]}語 {h[3]}回: 全部 {h[5]}ms、CPU計算 {f_('CPU', 5):.1f}、GPUを待つ {f_('CPU', 3):.1f} (最後 {q[-1][3]})、GPUへ渡す {f_('GPU', 3):.1f}+{f_('GPU', 5):.1f}、単語選び {q[-1][5]}、はじめ {q[0][5]}")
             os.remove(sp)
         mem = [x.split("=")[-1].strip() for x in log.splitlines() if "CUDA0" in x and "buffer size" in x]
+        fl = L.LOOP / j["env"].get("MUSE_FFN_LOG", "-")
+        if sp and fl.exists():
+            say("    CPUの1層: " + fl.read_text(encoding="utf-8", errors="replace").strip())
         if sp:
             say(f"    GPUメモリ: {mem}、{r['gpu']}")
         st = [x[-260:] for x in log.splitlines() if "statistics" in x or "acceptance" in x]

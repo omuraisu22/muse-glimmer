@@ -461,6 +461,18 @@ static void mf_rest4(const mf_layer *l, int g0, int g1, int nt, int E, float *Y,
     }
 }
 
+// 先読みの距離: 見渡しのバイト数、正確なゲートの行数、up と down の行数。MUSE_PF=4096,2,2 の形
+static int mf_pd[3] = { 4096, 2, 2 };
+static void mf_pf(void) {
+    const char *e = getenv("MUSE_PF");
+    if (e) sscanf(e, "%d,%d,%d", &mf_pd[0], &mf_pd[1], &mf_pd[2]);
+}
+static inline int mf_skip(uint64_t m, int k) {  // k 個先の印の場所。なければ -1
+    while (m && k-- > 0) m &= m - 1;
+    return m ? __builtin_ctzll(m) : -1;
+}
+static int64_t mf_ph[6];  // スレッド0が、それぞれの段階で使った時間
+
 int muse_ffn_try(const struct ggml_cgraph *g, int n, const struct ggml_compute_params *p) {
     if (mf_state < 0 || n + 3 >= g->n_nodes) return 0;
     struct ggml_tensor *a = g->nodes[n], *b = g->nodes[n + 1], *u = g->nodes[n + 2], *d = g->nodes[n + 3];
@@ -471,7 +483,7 @@ int muse_ffn_try(const struct ggml_cgraph *g, int n, const struct ggml_compute_p
     const int il = mf_layer_of(gt->src[0], "ffn_gate.weight");
     if (il < 0 || il >= MF_LAYERS || mf_layer_of(up->src[0], "ffn_up.weight") != il || mf_layer_of(d->src[0], "ffn_down.weight") != il) return 0;
     if (mf_state == 0) {  // 最初の1回だけ。全スレッドがここに来る
-        if (p->ith == 0) { const int s = mf_init(); if (s > 0 && S.pre) mf_pre_start(); ggml_barrier(p->threadpool); mf_state = s; ggml_barrier(p->threadpool); }
+        if (p->ith == 0) { const int s = mf_init(); mf_pf(); if (s > 0 && S.pre) mf_pre_start(); ggml_barrier(p->threadpool); mf_state = s; ggml_barrier(p->threadpool); }
         else { ggml_barrier(p->threadpool); ggml_barrier(p->threadpool); }
         if (mf_state < 0) return 0;
     }
@@ -519,23 +531,29 @@ int muse_ffn_try(const struct ggml_cgraph *g, int n, const struct ggml_compute_p
         ggml_barrier(p->threadpool);
     }
 
+    const int tm = S.log && ith == 0 && nt == 1;
+    int64_t z0 = 0, z1 = 0, z2 = 0, z3 = 0, zg = 0, zu = 0, zs = 0;
+    if (tm) z0 = ggml_time_us();
     if (l->r4) mf_rest4(l, l->r4 / MF_GROUP * ith / nth, l->r4 / MF_GROUP * (ith + 1) / nth, nt, E, Y, S.z + (size_t) ith * MF_NT * (E + 32));
     for (int j = l->rank * ith / nth; j < l->rank * (ith + 1) / nth; j++) for (int t = 0; t < nt; t++) mf_rest(l, MF_X(t), j, E, Y + (size_t) t * (E + 32));
 
+    if (tm) z1 = ggml_time_us();
     const uint8_t *row[MF_NT][MF_GROUP];
     float co[MF_NT][MF_GROUP], corr[MF_NT] = { 0 };
     int ng[MF_NT] = { 0 };
     int64_t used = 0, ncand = 0;
     const size_t gb = w->nb[1], bs = (size_t) D * 4;
+    const int pd0 = mf_pd[0], pd1 = mf_pd[1], pd2 = mf_pd[2];
     for (int c; (c = atomic_fetch_add_explicit(&S.chunk, 1, memory_order_relaxed)) * MF_CHUNK < F; ) {
         const int i0 = c * MF_CHUNK;
         uint64_t hit[MF_NT] = { 0 }, any = 0;
+        const int64_t y0 = tm ? ggml_time_us() : 0;
         for (int h = 0; h < MF_CHUNK / 32; h++) {
             const uint8_t *W = l->bits + (size_t) (i0 / 32 + h) * bs;
             __m256 acc[MF_NT][4];
             for (int t = 0; t < nt; t++) for (int j = 0; j < 4; j++) acc[t][j] = _mm256_setzero_ps();
             for (int z = 0; z < C; z++, W += 32 * SK_CH) {
-                for (int q = 0; q < 32 * SK_CH; q += 64) _mm_prefetch((const char *) W + 4096 + q, _MM_HINT_T0);
+                if (pd0) for (int q = 0; q < 32 * SK_CH; q += 64) _mm_prefetch((const char *) W + pd0 + q, _MM_HINT_T0);
                 for (int t = 0; t < nt; t++) sk_add(W, S.lut + (size_t) t * D * 4 + (size_t) z * 32 * SK_CH, S.sk[t * C + z], acc[t]);
             }
             const float *tau = l->tau + i0 + 32 * h, *ts = l->ts + i0 + 32 * h;
@@ -549,15 +567,15 @@ int muse_ffn_try(const struct ggml_cgraph *g, int n, const struct ggml_compute_p
         }
         for (int t = 0; t < nt; t++) { any |= hit[t]; ncand += __builtin_popcountll(hit[t]); }
 
+        const int64_t y1 = tm ? ggml_time_us() : 0;
         // 正確なゲート
         float gv[MF_CHUNK][MF_NT];
         uint64_t sel[MF_NT] = { 0 }, some = 0;
         for (uint64_t m = any; m; m &= m - 1) {
             const int i = __builtin_ctzll(m);
-            uint64_t q = m & (m - 1);
-            q &= q - 1;
-            if (q) {
-                const char *f = l->gate + (size_t) (i0 + __builtin_ctzll(q)) * gb;
+            const int q = pd1 ? mf_skip(m, pd1) : -1;
+            if (q >= 0) {
+                const char *f = l->gate + (size_t) (i0 + q) * gb;
                 for (size_t z = 0; z < gb; z += 64) _mm_prefetch(f + z, _MM_HINT_T0);
             }
             for (int t = 0; t < nt; t++) {
@@ -567,13 +585,13 @@ int muse_ffn_try(const struct ggml_cgraph *g, int n, const struct ggml_compute_p
                 if (v >= l->gt[i0 + i]) { gv[i][t] = v / (1 + expf(-v)); sel[t] |= 1ull << i; some |= 1ull << i; }
             }
         }
+        const int64_t y2 = tm ? ggml_time_us() : 0;
         // 残ったものだけ up と down
         for (uint64_t m = some; m; m &= m - 1) {
             const int k = __builtin_ctzll(m), i = i0 + k;
-            uint64_t q = m & (m - 1);
-            q &= q - 1;
-            if (q) {
-                const char *f = (const char *) l->rows + (size_t) (i0 + __builtin_ctzll(q)) * E;
+            const int q = pd2 ? mf_skip(m, pd2) : -1;
+            if (q >= 0) {
+                const char *f = (const char *) l->rows + (size_t) (i0 + q) * E;
                 for (int z = 0; z < E; z += 64) _mm_prefetch(f + z, _MM_HINT_T0);
             }
             const uint8_t *rw = l->rows + (size_t) i * E;
@@ -586,6 +604,7 @@ int muse_ffn_try(const struct ggml_cgraph *g, int n, const struct ggml_compute_p
                 used++;
             }
         }
+        if (tm) { const int64_t y3 = ggml_time_us(); zs += y1 - y0; zg += y2 - y1; zu += y3 - y2; }
     }
     for (int t = 0; t < nt; t++) {
         if (ng[t]) mf_add(row[t], co[t], ng[t], E, Y + (size_t) t * (E + 32), &corr[t]);
@@ -593,7 +612,9 @@ int muse_ffn_try(const struct ggml_cgraph *g, int n, const struct ggml_compute_p
     }
     S.used[ith][0] += used;
     S.used[ith][1] += ncand;
+    if (tm) z2 = ggml_time_us();
     ggml_barrier(p->threadpool);
+    if (tm) { z3 = ggml_time_us(); mf_ph[0] += z0 - S.t0; mf_ph[1] += z1 - z0; mf_ph[2] += zs; mf_ph[3] += zg; mf_ph[4] += zu; mf_ph[5] += z3 - z2; }
 
     const int step = (E / 16 + nth - 1) / nth * 16, e0 = MIN(E, ith * step), e1 = MIN(E, e0 + step);
     for (int t = 0; t < nt; t++) {
@@ -628,6 +649,8 @@ int muse_ffn_try(const struct ggml_cgraph *g, int n, const struct ggml_compute_p
                 const double tk = (double) (S.tokens[0] + S.tokens[1]) * F;
                 if (f) {
                     fprintf(f, "cand=%.4f used=%.4f gap=%.3f", c2 / tk, c1 / tk, S.gap / 1000.0 / MAX(1, S.ngap));
+                    const double c_ = 1000.0 * MAX(1, S.calls[0]);
+                    fprintf(f, " | 準備 %.3f 見積もり %.3f 見渡し %.3f ゲート %.3f up/down %.3f そろうのを待つ %.3f", mf_ph[0] / c_, mf_ph[1] / c_, mf_ph[2] / c_, mf_ph[3] / c_, mf_ph[4] / c_, mf_ph[5] / c_);
                     for (int k = 0; k < 2; k++) if (S.calls[k]) fprintf(f, " | %s n=%lld tokens=%.1f ms_per_layer=%.3f", k ? "multi" : "single", (long long) S.calls[k], (double) S.tokens[k] / S.calls[k], S.us[k] / 1000.0 / S.calls[k]);
                     fclose(f);
                 }
