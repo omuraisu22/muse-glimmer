@@ -3,7 +3,11 @@
 Muse Glimmer 1.5 30B を、家のノートPC（HP Victus 15：i7-13700H、RTX 4050 Laptop 6GB、メモリ 16GB DDR4-3200）で会話 20 tok/s にする実験。
 APIは使わない。モデルや補助ファイルなどの大きなものはここに置かず、PCの `C:\MuseWorkspace` と `D:\MuseWorkspace` に置く。
 
-## いまの状態（2026-12-28）
+## いまの状態（2027-01-01）
+
+**`Glimmer-V141-d2.bat`：質問36個の平均 21.07 tok/s、コード修正 約39 tok/s。** V141＋見積もり e7＋自作の下書き係 d2＋自作の llama-server（[docs/draft.md](docs/draft.md)）。会話の長さは 16,384。
+
+### 前の版（2026-12-28）
 
 | | 会話 | コード修正 | 日本語の一致率 ※ |
 |---|---|---|---|
