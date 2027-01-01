@@ -800,7 +800,10 @@ int muse_out_try(const struct ggml_tensor *d, const struct ggml_compute_params *
         for (int t = 0; t < nt; t++) {
             float *o = (float *) ((char *) d->data + t * d->nb[1]);
             for (int i = c * step; i < MIN(V, (c + 1) * step); i++) {
-                if (o[i] < th[t]) continue;
+                if (o[i] < th[t]) {  // 範囲の外。列をしぼったときは、おおまかな値のままだと確率の合計がふくらむので、出ないことにする
+                    if (O.D < O.D0) o[i] = -INFINITY;
+                    continue;
+                }
                 dot(E, o + i, 0, O.W + (size_t) i * w->nb[1], 0, O.q + t * qs, 0, 1);
                 cnt++;
             }
