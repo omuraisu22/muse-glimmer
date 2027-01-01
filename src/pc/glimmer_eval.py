@@ -26,7 +26,8 @@ def main():
     R = json.loads(RES.read_text(encoding="utf-8")) if RES.exists() else {}
     for k in env("TR_LIST", "IQ3").split(","):
         p, _, sparse = k.partition("+")  # +20 = 「効いている部品だけ」の計算つき、+名前 = 見積もりを作り直したもの (est-名前.pt)
-        p = Path(r"D:\MuseWorkspace\ora19") if p == "ORA19" else find(p)
+        hy = p if p.startswith("HY") else None  # V141 の一部の重みだけを Ora のものに取りかえた、計算上のモデル (loop/hybrid.json)
+        p = Path(r"D:\MuseWorkspace\ora19") if p == "ORA19" else find("V141" if hy else p)
         if k in R or p is None:
             say(f"{k}: {'測定ずみ' if k in R else 'ファイルが見つかりません'}"); continue
         t0 = time.time()
@@ -47,6 +48,9 @@ def main():
             print(f"  単語の表: 元との誤差 {float(((r1 - r8) ** 2).sum() / (r8 ** 2).sum()):.3f}", flush=True)
         else:
             A = Gguf(p)
+        if hy:
+            from glimmer_ora import Ora
+            A.other = Ora(Path(r"D:\MuseWorkspace\ora19"), T8, DEV, decode); A.take = set(json.loads((ROOT / "loop" / "hybrid.json").read_text())[hy])
         small = A.t["token_embd.weight"][0][1] == len(keep)
         e = table([((A, pos[i]) if pos[i] >= 0 else (T8, i)) if small else (A, i) for i in uni], uni)
         XE, XV, sp = ev.embed(e), val.embed(e), Sparse(SPARSE, OUT / f"est-{sparse}.pt" if sparse != "20" else None) if sparse else None
@@ -73,6 +77,8 @@ def main():
 
 
 def load(A, nm):  # V130 などの、自作の形式の FFN も読む
+    if nm in getattr(A, "take", ()):
+        return A.other.w(nm)
     if Path(A.path).is_dir():
         return A.w(nm)
     d, t, _ = A.t[nm]

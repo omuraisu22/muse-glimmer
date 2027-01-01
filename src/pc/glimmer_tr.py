@@ -13,6 +13,8 @@ MODES = {"why": "glimmer_why",     # どこの圧縮が答えを悪くしてい�
          "draft": "glimmer_draft",  # 自作の下書き係を作る
          "write": "glimmer_write",  # 下書き係の学習に使う文章を、本体に書かせる
          "bench": "glimmer_bench",  # CPU の計算だけを再生して比べる
+         "lab": "glimmer_lab",     # 新しい圧縮の検討
+         "remake": "glimmer_remake",  # V160: 注意と一部の FFN を、元の重みから作り直す
          "awake": "glimmer_awake"}  # 充電中は、勝手にスリープしないようにする。TR_STAGE=why なら、寝た理由や充電の記録を見るだけ
 
 if __name__ == "__main__":

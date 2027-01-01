@@ -8,7 +8,7 @@ from glimmer_core import *
 from glimmer_eval import find, load
 
 K = int(env("TR_DRAWS", "4"))  # くじ引きの回数
-RES = ROOT / "loop" / "sens-result.json"
+RES = ROOT / "loop" / env("TR_RES", "sens-result.json")
 TMP = Path(env("SENS_TMP", str(OUT / "sens-x.bin")))
 
 
@@ -16,7 +16,12 @@ def main():
     begin()
     t0 = time.time()
     T8 = Gguf(Q8)
-    M = {k: Gguf(find(k)) for k in env("TR_LIST", "V130,V110").split(",")}  # 誤差を調べるモデル
+    def open_(k):
+        if k != "ORA19":
+            return Gguf(find(k))
+        from glimmer_ora import Ora
+        return Ora(Path(r"D:\MuseWorkspace\ora19"), T8, DEV, decode)
+    M = {k: open_(k) for k in env("TR_LIST", "V130,V110").split(",")}  # 誤差を調べるモデル
     A = next(iter(M.values()))
     z = np.load(DATA)
     keep = z["keep"]
@@ -77,7 +82,7 @@ def main():
                 wa = {x: v.cpu() for x, v in wa.items()}
             else:
                 w = {x: v.to(DEV) for x, v in wa.items()}
-            differ = lambda m, x: M[m] is A or M[m].t[nm(l, x)][1] != A.t[nm(l, x)][1] or x in FF and A.t[nm(l, x)][1] == 16
+            differ = lambda m, x: M[m] is A or Path(M[m].path).is_dir() or M[m].t[nm(l, x)][1] != A.t[nm(l, x)][1] or x in FF and A.t[nm(l, x)][1] == 16
             S = {m: {x: load(M[m], nm(l, x)) for x in names if differ(m, x)} for m in M}  # 1つ目のモデルと同じ重みは調べない
             zs = sp.load(l) if names is FF and l in sp.l else None
             for m in M:
