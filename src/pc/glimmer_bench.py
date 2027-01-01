@@ -25,6 +25,8 @@ def wait():
 def main():
     if env("TR_STAGE", "") == "kld":
         return kld()
+    if env("TR_STAGE", "") == "bat":
+        return bat()
     wait()
     L.setup_tr("select-12.dll", "cudart-tr1.dll")
     exe = L.TR / "muse-replay.exe"
@@ -82,6 +84,49 @@ def kld():
             kl[t] = float((p * np.log(np.maximum(p, 1e-12) / np.maximum(qv, 1e-12))).sum() - p.sum() + qv.sum())
         say(f"[{r}] ずれ {kl.mean():.5f} (中央 {np.median(kl):.5f})、1位が同じ {100 * (a[:, 0, 0] == ref[:, 0, 0]).mean():.2f}%  {last}")
     L.swap(L.safe("select-12.dll"), L.TR / "ggml-cpu-alderlake.dll")
+
+
+def bat():
+    """会話用の起動ファイル (TR_BAT) を、画面を出さずに同じ設定で動かして、ちゃんと答えるか、速さはいくつかを見る"""
+    import json, re, urllib.request
+    wait()
+    name = env("TR_BAT", "")
+    if not re.fullmatch(r"Glimmer-[\w-]+\.bat", name):
+        raise ValueError("使えない名前")
+    e, cmd = dict(os.environ), None
+    full = lambda x: re.sub(r"%(\w+)%", lambda m: e.get(m[1], ""), x)
+    for x in (L.LOOP.parent / name).read_text(encoding="ascii").splitlines():
+        x = full(x.strip())
+        if x.lower().startswith("set ") and "=" in x:
+            k, v = x[4:].split("=", 1); e[k] = v
+        elif x.lower().startswith("copy /y "):
+            _, _, a, b = x.split()[:4]; shutil.copy2(a, b)
+        elif "muse-server" in x and " -m " in x:
+            cmd = x
+    log = L.LOOP / "bat-test.log"
+    cmd = re.sub(r"--log-file \S+", lambda _: f"--log-file {log}", cmd)
+    p = subprocess.Popen(cmd, env=e, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    u = "http://127.0.0.1:8080"
+    try:
+        t = time.time()
+        while True:
+            if p.poll() is not None:
+                raise RuntimeError(f"起動できません {p.returncode} " + (log.read_text(encoding="utf-8", errors="replace")[-500:] if log.exists() else ""))
+            try:
+                if urllib.request.urlopen(u + "/health", timeout=2).status == 200:
+                    break
+            except OSError:
+                pass
+            if time.time() - t > 300:
+                raise RuntimeError("起動に5分より長くかかった")
+            time.sleep(1)
+        say(f"起動 {time.time() - t:.0f}秒、画面 {len(urllib.request.urlopen(u + '/', timeout=20).read())} バイト")
+        for q in ("日本の四季について、やさしく説明して。", "おすすめの朝ごはんを3つ教えて。", "Write a short Python function that checks whether a string is a palindrome.", "夜空の星はなぜまたたくの？"):
+            b = json.dumps({"messages": [{"role": "user", "content": q}], "max_tokens": 400}).encode()
+            r = json.load(urllib.request.urlopen(urllib.request.Request(u + "/v1/chat/completions", b, {"Content-Type": "application/json"}), timeout=300))
+            say(f"{r['timings']['predicted_per_second']:.2f} tok/s {r['timings']['predicted_n']}語 [{q}] {(r['choices'][0]['message'].get('content') or '')[:120]!r}")
+    finally:
+        p.kill(); p.wait()
 
 
 if __name__ == "__main__":
