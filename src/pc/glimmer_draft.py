@@ -170,9 +170,25 @@ class Net(torch.nn.Module):
         return F.linear(self.nrm(h, self.n4), self.head)
 
 
+def far(path, key):  # npz の中の大きな表を、メモリに全部は読まずに使う (無圧縮で入っている前提)
+    import zipfile
+    with zipfile.ZipFile(path) as z:
+        i = z.getinfo(key + ".npy")
+        if i.compress_type:
+            return np.load(path)[key]
+    with open(path, "rb") as f:
+        f.seek(i.header_offset + 26)
+        n, m = np.frombuffer(f.read(4), "<u2")
+        f.seek(i.header_offset + 30 + int(n) + int(m))
+        v = np.lib.format.read_magic(f)
+        sh, fo, dt = (np.lib.format.read_array_header_1_0 if v == (1, 0) else np.lib.format.read_array_header_2_0)(f)
+        return np.memmap(path, dt, "r", f.tell(), sh, "F" if fo else "C")
+
+
 def read(name, d=None):
-    z = np.load((d or DD) / f"{name}.npz")
-    return {k: z[k] for k in z.files}
+    f = (d or DD) / f"{name}.npz"
+    z = np.load(f)
+    return {k: far(f, k) if k == "f" else z[k] for k in z.files}
 
 
 def batches(S, bs, rng=None):

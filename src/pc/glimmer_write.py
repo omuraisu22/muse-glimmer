@@ -179,7 +179,11 @@ def work(base, server):
 
 
 def pack():
-    ds = [d for d in done() if d["n"] >= 12]
+    def loop(t):  # 同じ文のくり返しの割合
+        g = [t[i:i + 12] for i in range(max(0, len(t) - 12))]
+        return 1 - len(set(g)) / max(1, len(g))
+    ds = [d for d in done() if d["n"] >= 12 and d["p"] < 900 and not d["tag"].startswith("new-")]  # 質問づくりの分は、答えが短いので使わない
+    ds = [d for d in ds if "\ufffd" not in d["say"] and loop(d["say"]) < .5]  # 文字化けと、くり返しを除く
     keep = np.load(LOOP / "glimmer-data2.npz")["keep"]
     N, rng = 1024, random.Random(3)
     ok = [d for d in ds if d["p"] < len(d["ids"]) <= N * 2]
@@ -196,6 +200,8 @@ def pack():
 
 
 def main():
+    if env("TR_STAGE", "") == "pack":
+        return pack()
     def leave(why):
         L.halt(why); os._exit(3 if why == "stop" else 4)
     rest.watch(leave)
