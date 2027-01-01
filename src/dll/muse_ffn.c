@@ -475,6 +475,9 @@ static void mf_dump(int kind, const void *x, size_t n) {
         for (int i = 0; i < 64; i++) left[i] = m ? atoi(m) : 200;
         if (!f) return;
     }
+    static int only = -2;  // MUSE_DUMP_K: この層だけ (63 は単語選び)
+    if (only == -2) only = getenv("MUSE_DUMP_K") ? atoi(getenv("MUSE_DUMP_K")) : -1;
+    if (only >= 0 && kind != only) return;
     if (left[kind & 63]-- <= 0) return;
     fwrite(&kind, 4, 1, f); fwrite(x, 1, n, f); fflush(f);
 }
@@ -800,10 +803,7 @@ int muse_out_try(const struct ggml_tensor *d, const struct ggml_compute_params *
         for (int t = 0; t < nt; t++) {
             float *o = (float *) ((char *) d->data + t * d->nb[1]);
             for (int i = c * step; i < MIN(V, (c + 1) * step); i++) {
-                if (o[i] < th[t]) {  // 範囲の外。列をしぼったときは、おおまかな値のままだと確率の合計がふくらむので、出ないことにする
-                    if (O.D < O.D0) o[i] = -INFINITY;
-                    continue;
-                }
+                if (o[i] < th[t]) continue;  // 範囲の外は、おおまかな値のまま (出ないことにすると、ずれはかえって大きかった)
                 dot(E, o + i, 0, O.W + (size_t) i * w->nb[1], 0, O.q + t * qs, 0, 1);
                 cnt++;
             }
