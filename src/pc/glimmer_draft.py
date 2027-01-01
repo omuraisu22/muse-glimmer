@@ -476,7 +476,7 @@ def export():
 def speed():
     import glimmer_loop as L
     L.FLAGS |= {"--spec-draft-p-min", "-td", "-tbd", "-lv", "--no-op-offload"}
-    L.ENV |= {"LLAMA_GRAPH_REUSE_DISABLE", "KMP_BLOCKTIME", "MUSE_SLOTS", "MUSE_DRAFT", "MUSE_DRAFT_T", "MUSE_DRAFT_WIN", "MUSE_SPLIT_LOG", "MUSE_PF", "MUSE_FEW"}
+    L.ENV |= {"LLAMA_GRAPH_REUSE_DISABLE", "KMP_BLOCKTIME", "MUSE_SLOTS", "MUSE_DRAFT", "MUSE_DRAFT_T", "MUSE_DRAFT_WIN", "MUSE_SPLIT_LOG", "MUSE_PF", "MUSE_FEW", "MUSE_DUMP", "MUSE_DUMP_N", "MUSE_WARM", "MUSE_OUT_D"}
     import socket
     told = False
     while True:  # 会話用の Glimmer が開いているあいだは待つ (両方動くと GPU メモリがあふれる)
@@ -514,8 +514,9 @@ def speed():
         for kv in ex.split(",") if ex else []:
             k, v = kv.split("=", 1); v = v.replace("+", ",")
             j["env" if k[0].isupper() else "args"][k] = v
-        if "MUSE_SPLIT_LOG" in j["env"]:
-            j["env"]["MUSE_SPLIT_LOG"] = str(L.LOOP / j["env"]["MUSE_SPLIT_LOG"])
+        for k in ("MUSE_SPLIT_LOG", "MUSE_DUMP"):
+            if k in j["env"]:
+                j["env"][k] = str(L.LOOP / j["env"][k])
         if c_ != "none":
             gl, n, pm = c_.split(":")
             j["args"].update({"--spec-type": "ngram-mod,ngram-cache,draft-eagle3", "--model-draft": f"draft-{NAME}.gguf", "-ngld": gl, "--spec-draft-n-max": n, "--spec-draft-p-min": pm})

@@ -1,4 +1,7 @@
 #include "muse_ffn.h"
+#ifdef GGML_USE_OPENMP
+#include <omp.h>
+#endif
 #include "ggml-impl.h"
 #include "ggml-cpu.h"
 #include "quants.h"
@@ -461,6 +464,21 @@ static void mf_rest4(const mf_layer *l, int g0, int g1, int nt, int E, float *Y,
     }
 }
 
+// 入力の記録 (MUSE_DUMP にファイル名)。あとで CPU の計算だけを再生して、速さと答えを比べるため。1語ずつの計算だけを、層ごとに MUSE_DUMP_N 個まで
+static void mf_dump(int kind, const void *x, size_t n) {
+    static FILE *f; static int st, left[64];
+    if (st < 0) return;
+    if (!st) {
+        const char *e = getenv("MUSE_DUMP"), *m = getenv("MUSE_DUMP_N");
+        f = e && *e ? fopen(e, "wb") : NULL;
+        st = f ? 1 : -1;
+        for (int i = 0; i < 64; i++) left[i] = m ? atoi(m) : 200;
+        if (!f) return;
+    }
+    if (left[kind & 63]-- <= 0) return;
+    fwrite(&kind, 4, 1, f); fwrite(x, 1, n, f); fflush(f);
+}
+
 // 先読みの距離: 見渡しのバイト数、正確なゲートの行数、up と down の行数。MUSE_PF=4096,2,2 の形
 static int mf_pd[3] = { 4096, 2, 2 };
 static void mf_pf(void) {
@@ -494,6 +512,7 @@ int muse_ffn_try(const struct ggml_cgraph *g, int n, const struct ggml_compute_p
 #define MF_X(t) ((const float *) ((const char *) x->data + (size_t) (t) * x->nb[1]))
 
     if (ith == 0) {
+        if (nt == 1) mf_dump(il, x->data, (size_t) E * 4);
         if (!l->gate) l->gate = mf_copy(w);
         if (S.pre) atomic_fetch_add(&mf_pre.seq, 1);  // 先読みを止める
         if (S.log) { S.t0 = ggml_time_us(); if (S.last && nt == 1 && il > 0) { S.gap += S.t0 - S.last; S.ngap++; } }
@@ -668,7 +687,7 @@ typedef struct { char magic[8]; uint32_t V, E, D, pad; float range, shift; } mo_
 #define MO_CH SK_CH
 #define MO_MAXD 8192
 static struct {
-    int V, E, D;
+    int V, E, D, D0;  // D0: ファイルの列の数、D: 使う列の数 (効きの大きい順なので、前から使う)
     const float *mu, *cr, *rs; const int32_t *idx; const uint8_t *B;
     float range, base[MO_NT], *sc, mx[MF_THREADS][MO_NT];
     int8_t *lut; char *q; const char *W; size_t qs;
@@ -689,6 +708,8 @@ static int mo_init(void) {
     if (at + V * D / 8 > size) return -1;
     O.V = (int) V; O.E = (int) E; O.D = (int) D; O.range = rg ? (float) atof(rg) : h->range;
     O.mu = (const float *) (b + 4096); O.cr = O.mu + E; O.rs = O.cr + D; O.idx = (const int32_t *) (O.rs + V); O.B = b + at;
+    O.D0 = O.D;
+    if (getenv("MUSE_OUT_D")) { const int z = atoi(getenv("MUSE_OUT_D")) / (8 * MO_CH) * (8 * MO_CH); if (z > 0 && z < O.D) O.D = z; }
     volatile uint8_t sink = 0;
     for (size_t i = 0; i < size; i += 4096) sink ^= b[i];
     O.lut = (int8_t *) ggml_aligned_malloc(MO_NT * D * 4); O.sc = (float *) ggml_aligned_malloc(MO_NT * (D / (8 * MO_CH)) * 4);
@@ -711,6 +732,7 @@ int muse_out_try(const struct ggml_tensor *d, const struct ggml_compute_params *
     const int E = O.E, D = O.D, V = O.V, C = D / (8 * MO_CH), nt = (int) d->ne[1], ith = p->ith, nth = p->nth;
     const size_t qs = ggml_row_size(vt, E);
     if (ith == 0) {
+        if (nt == 1) mf_dump(63, x->data, (size_t) E * 4);
         if (!O.W) O.W = mf_copy(w);
         O.t0 = O.log ? ggml_time_us() : 0;
         if (qs * MO_NT > O.qs) { if (O.q) ggml_aligned_free(O.q, O.qs); O.q = (char *) ggml_aligned_malloc(qs * MO_NT); O.qs = qs * MO_NT; }
@@ -732,7 +754,7 @@ int muse_out_try(const struct ggml_tensor *d, const struct ggml_compute_params *
     int64_t t1 = 0;
     if (O.log && ith == 0) { t1 = ggml_time_us(); O.ph[big][0] += t1 - O.t0; O.pn[big]++; }
     for (int t = 0; t < nt; t++) mx[t] = -INFINITY;
-    const size_t bs = (size_t) D * 4;  // 32行ぶんのバイト数
+    const size_t bs = (size_t) O.D0 * 4;  // 32行ぶんのバイト数
     for (int c0; (c0 = atomic_fetch_add_explicit(&O.chunk, 4, memory_order_relaxed)) * 32 < V; ) {
         for (int b = c0; b < MIN(V / 32, c0 + 4); b++) {
             __m256 acc[MO_NT][4];
@@ -805,7 +827,43 @@ int muse_out_try(const struct ggml_tensor *d, const struct ggml_compute_params *
     }
     return 1;
 }
+// GPU が計算していて CPU が休んでいる間に、次に使うものをキャッシュへ読み込んでおく。本番と同じ分け方なので、読んだ本人が使う。
+// il: 0〜 は FFN の層 (見積もりの行列)、-1 は単語選び。kb: 読む量の上限 (全部で、0 なら全部)
+static inline void mf_read(const uint8_t *p, size_t n) {
+    for (size_t i = 0; i < n; i += 64) _mm_prefetch((const char *) p + i, _MM_HINT_T0);
+}
+void muse_warm(int il, int nth, int kb) {
+    if (nth < 1 || nth > MF_THREADS) return;
+    if (il >= 0) {
+        if (mf_state != 1 || il >= MF_LAYERS || !S.l[il].rows) return;
+        const mf_layer *l = &S.l[il];
+        const size_t E = S.E;
+        #pragma omp parallel num_threads(nth)
+        {
+            const int ith = omp_get_thread_num();
+            size_t left = kb > 0 ? (size_t) kb * 1024 / nth : (size_t) -1;
+            if (l->r4) {
+                const int g0 = l->r4 / MF_GROUP * ith / nth * MF_GROUP, g1 = l->r4 / MF_GROUP * (ith + 1) / nth * MF_GROUP;
+                for (int g = g0; g < g1 && left > E; g++, left -= E) { mf_read(l->P4 + (size_t) g * (E / 2), E / 2); mf_read(l->M4 + (size_t) g * (E / 2), E / 2); }
+            }
+            for (int j = l->rank * ith / nth; j < l->rank * (ith + 1) / nth && left > 2 * E; j++, left -= 2 * E) { mf_read((const uint8_t *) l->P + (size_t) j * E, E); mf_read((const uint8_t *) l->M + (size_t) j * E, E); }
+        }
+    } else {
+        if (mo_state != 1) return;
+        const size_t use = (size_t) O.D * 4, bs = (size_t) O.D0 * 4;
+        const int nb = kb > 0 ? MIN(O.V / 32, (int) ((size_t) kb * 1024 / use)) : O.V / 32;
+        #pragma omp parallel num_threads(nth)
+        {
+            const int ith = omp_get_thread_num();
+            __m256i x = _mm256_setzero_si256();
+            for (int b = nb * ith / nth; b < nb * (ith + 1) / nth; b++) for (size_t i = 0; i < use; i += 64) x = _mm256_xor_si256(x, _mm256_loadu_si256((const __m256i *) (O.B + b * bs + i)));
+            volatile int sink = _mm256_extract_epi32(x, 0);
+            (void) sink;
+        }
+    }
+}
 #else
+void muse_warm(int il, int nth, int kb) { (void) il; (void) nth; (void) kb; }
 int muse_ffn_try(const struct ggml_cgraph *g, int n, const struct ggml_compute_params *p) { (void) g; (void) n; (void) p; return 0; }
 int muse_out_try(const struct ggml_tensor *d, const struct ggml_compute_params *p) { (void) d; (void) p; return 0; }
 #endif

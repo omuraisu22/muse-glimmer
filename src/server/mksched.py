@@ -45,6 +45,28 @@ r('''void ggml_backend_sched_synchronize(ggml_backend_sched_t sched) {
     }
     ms_done();
 ''')
+r('''        // record the event of this split
+        if (sched->events[split_backend_id]''','''        ms_warm(sched, split_id);
+
+        // record the event of this split
+        if (sched->events[split_backend_id]''')
+warm='''
+// ---- MUSE: GPU に計算を頼んだあと、CPU が待っている間に、次に CPU が使う重みをキャッシュへ読み込んでおく (MUSE_WARM=0 で切る、数字はスレッド数)
+static void ms_warm(ggml_backend_sched_t sched, int i) {
+    static const int th = []() { const char * e = getenv("MUSE_WARM"); return e ? atoi(e) : 14; }();
+    static void (*fn)(int, int, int) = nullptr; static bool look = false;
+    if (th <= 0 || i + 1 >= sched->n_splits || sched->n_splits < 8) { return; }
+    struct ggml_backend_sched_split * a = &sched->splits[i], * b = &sched->splits[i + 1];
+    ggml_backend_dev_t da = ggml_backend_get_device(sched->backends[a->backend_id]), db = ggml_backend_get_device(sched->backends[b->backend_id]);
+    if (ggml_backend_dev_type(da) == GGML_BACKEND_DEVICE_TYPE_CPU || ggml_backend_dev_type(db) != GGML_BACKEND_DEVICE_TYPE_CPU) { return; }
+    if (!look) { look = true; fn = (void (*)(int, int, int)) ggml_backend_reg_get_proc_address(ggml_backend_dev_backend_reg(db), "muse_warm"); }
+    const struct ggml_tensor * t = b->graph.nodes[0];
+    if (!fn || t->ne[1] > 8) { return; }
+    int il = -1;
+    if (sscanf(t->name, "ffn_gate-%d", &il) == 1) { fn(il, th, 0); } else if (i + 2 == sched->n_splits) { fn(-1, th, 0); }
+}
+'''
+body=body.replace('static enum ggml_status ggml_backend_sched_compute_splits(',warm+'\nstatic enum ggml_status ggml_backend_sched_compute_splits(',1)
 prof='''
 // ---- MUSE: 区切りごとの時間の記録 (MUSE_SPLIT_LOG にファイル名を入れたときだけ)
 #include <map>

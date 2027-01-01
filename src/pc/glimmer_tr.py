@@ -12,13 +12,14 @@ MODES = {"why": "glimmer_why",     # どこの圧縮が答えを悪くしてい�
          "learn": "glimmer_learn",  # 最後の答えを見ながら、倍率を学習する
          "draft": "glimmer_draft",  # 自作の下書き係を作る
          "write": "glimmer_write",  # 下書き係の学習に使う文章を、本体に書かせる
+         "bench": "glimmer_bench",  # CPU の計算だけを再生して比べる
          "awake": "glimmer_awake"}  # 充電中は、勝手にスリープしないようにする。TR_STAGE=why なら、寝た理由や充電の記録を見るだけ
 
 if __name__ == "__main__":
     for k, v in list(os.environ.items()):  # 測定係は TR_ で始まる設定だけを渡せる
         if k.startswith("TR_V2_"):
             os.environ[k[3:]] = v
-    quiet = os.environ.get("TR_STAGE") in ("speed", "export", "why") or os.environ.get("TR_MODE") == "write"
+    quiet = os.environ.get("TR_STAGE") in ("speed", "export", "why") or os.environ.get("TR_MODE") in ("write", "bench")
     if quiet:  # 速さを測るときは、この道具自身が GPU メモリを使わないようにする (VRAM がほぼ満杯なので、87MB でもあふれて半分以下の速さになる)
         os.environ["CUDA_VISIBLE_DEVICES"] = "-1"
     from glimmer_core import say
