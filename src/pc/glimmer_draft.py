@@ -101,6 +101,59 @@ def collect():
         say(f"  {name}: 文章 {len(D.n)}本、{off[-1]}語 ({time.time() - t0:.0f}秒、{vram()})")
 
 
+def lens():
+    """途中の層の値だけから、最後の単語がどれくらいわかるかを調べる。単語選びを先に始めてよいか、次の単語を早めに当てられるかを見る"""
+    base, _, est = BASE.partition("+")
+    A, T8 = Gguf(find(base)), Gguf(Q8)
+    z = np.load(DATA); keep = z["keep"]
+    pos = np.full(1 << 18, -1, np.int64); pos[keep] = np.arange(len(keep))
+    small = A.t["token_embd.weight"][0][1] == len(keep)
+    sp = Sparse(SPARSE, OUT / f"est-{est}.pt") if est else None
+    LS = [int(x) for x in env("TR_LENS", "24,28,32,36,38,40,42,44,46,48,49,50,51").split(",")]
+    KS = (256, 512, 1024, 2048, 4096, 8192)
+    O, on = head(T8, keep), A.w("output_norm.weight")
+    RESL = {}
+    for f_ in env("TR_EXTRA", "glimmer-own36.npz").split(","):
+        ze = np.load(ROOT / "loop" / f_); k_ = ze.files[0].split("_")[0]
+        D = Docs(ze, k_, 4, None)
+        uni = np.unique(D.ids)
+        X = D.embed(table([((A, pos[i]) if pos[i] >= 0 else (T8, i)) if small else (A, i) for i in uni], uni))
+        keepx = {}
+        for l in range(LAYERS):
+            if l in LS:
+                keepx[l] = [x.clone() for x in X]
+            g = norms(A, l)
+            for names in (AT, FF):
+                w = {x: load(A, f"blk.{l}.{x}.weight") for x in names}
+                s = sp.load(l) if sp and names is FF and l in sp.l else None
+                for k in range(len(X)):
+                    x = X[k].to(DEV).float()
+                    X[k] = (att(x, g, w) if names is AT else ffn(x, g, w, s, D.ans(k) if s is not None else None)).to(BF).to("cpu")
+                del w, s; free()
+        acc = {l: np.zeros(2 + 2 * len(KS)) for l in LS}; n = 0
+        for k, (idx, L) in enumerate(D.b):
+            for r, i in enumerate(idx):
+                a, m = max(0, int(D.p[i]) - 1), int(D.n[i])
+                for q in range(a, m, 128):
+                    e = min(m, q + 128)
+                    P = logp(lin(rms(X[k][r, q:e].to(DEV)) * on, O)).exp().float()
+                    t1 = P.argmax(-1); n += e - q
+                    for l in LS:
+                        y = lin(rms(keepx[l][k][r, q:e].to(DEV)) * on, O).float()
+                        c = acc[l]
+                        o = y.topk(KS[-1], -1)[1]
+                        c[0] += float((o[:, 0] == t1).sum()); c[1] += float(P.gather(1, o[:, :1]).sum())
+                        pm = P.gather(1, o).cumsum(-1); hit = (o == t1[:, None]).float().cumsum(-1)
+                        for j, K in enumerate(KS):
+                            c[2 + j] += float(hit[:, K - 1].sum()); c[2 + len(KS) + j] += float(pm[:, K - 1].sum())
+        say(f"[{k_}] {n}語。途中の層の入口の値から、最後の単語がわかる割合")
+        for l in LS:
+            c = acc[l] / n
+            say(f"  {l}層: 1位が同じ {100 * c[0]:.1f}%、くじで出る確率 {100 * c[1]:.1f}%、上位{KS}に1位が入る " + " ".join(f"{100 * v:.2f}" for v in c[2:2 + len(KS)]) + "、確率の合計 " + " ".join(f"{100 * v:.2f}" for v in c[2 + len(KS):]))
+            RESL[f"{k_} {l}"] = c.tolist()
+    put(ROOT / "loop" / "lens-result.json", json.dumps({"KS": KS, "R": RESL}, ensure_ascii=False))
+
+
 # ---- 下書き係
 H, NH, KV, FFN = int(env("TR_H", "1024")), 16, 4, int(env("TR_FFN", "3072"))
 STEPS = 3  # 続けて予想する語数
@@ -422,13 +475,35 @@ def export():
 
 def speed():
     import glimmer_loop as L
-    L.FLAGS |= {"--spec-draft-p-min", "-td", "-tbd", "-lv"}
-    L.ENV |= {"LLAMA_GRAPH_REUSE_DISABLE", "KMP_BLOCKTIME", "MUSE_SLOTS", "MUSE_DRAFT", "MUSE_DRAFT_T", "MUSE_DRAFT_WIN"}
+    L.FLAGS |= {"--spec-draft-p-min", "-td", "-tbd", "-lv", "--no-op-offload"}
+    L.ENV |= {"LLAMA_GRAPH_REUSE_DISABLE", "KMP_BLOCKTIME", "MUSE_SLOTS", "MUSE_DRAFT", "MUSE_DRAFT_T", "MUSE_DRAFT_WIN", "MUSE_SPLIT_LOG"}
+    import socket
+    told = False
+    while True:  # 会話用の Glimmer が開いているあいだは待つ (両方動くと GPU メモリがあふれる)
+        with socket.socket() as k_:
+            k_.settimeout(1)
+            if k_.connect_ex(("127.0.0.1", 8080)):
+                break
+        if not told:
+            say("会話用の Glimmer が開いています。閉じると測定を始めます"); told = True
+        if L.rest.stopped():
+            sys.exit(3)
+        time.sleep(5)
+    import glimmer_fast as gf
+    temp = float(env("TR_TEMP", "0"))
+    cmd_ = gf.command
+    gf.command = lambda *a, **k: [x for x in cmd_(*a, **k) if x != "-"]  # 値のいらない設定は「--設定=-」と書く
+    if temp > 0:  # ふだんの会話と同じランダムさで測る (種は固定)
+        def post(base, prompt, n):
+            b = json.dumps({"messages": [{"role": "user", "content": prompt}], "max_tokens": n, "temperature": temp, "top_p": .95, "top_k": 64, "seed": 7, "cache_prompt": False}).encode()
+            q = gf.urllib.request.Request(base + "/v1/chat/completions", b, {"Content-Type": "application/json"})
+            with gf.urllib.request.urlopen(q, timeout=1200) as r:
+                return json.load(r)["timings"]
+        gf.post = post
     exe = env("TR_EXE", "")  # loop に置いた自作の llama-server を使う (公式のものは変えない)
     if exe:
-        import glimmer_fast as gf
         import shutil
-        L.TR.mkdir(exist_ok=True); shutil.copy2(L.safe(exe), L.TR / "muse-server.exe"); gf.SERVER = L.TR / "muse-server.exe"
+        L.TR.mkdir(exist_ok=True); shutil.copy2(L.safe(exe), L.TR / "muse-test.exe"); gf.SERVER = L.TR / "muse-test.exe"
     j0 = json.loads((L.LOOP / env("TR_JOB", "job-197.json")).read_text(encoding="utf-8"))
     J = json.loads(RES.read_text(encoding="utf-8")) if RES.exists() else {}
     for c in env("TR_TRY", "none 99:3:0.45 0:3:0.45 99:1:0.3").split():
@@ -437,6 +512,8 @@ def speed():
         for kv in ex.split(",") if ex else []:
             k, v = kv.split("=")
             j["env" if k[0].isupper() else "args"][k] = v
+        if "MUSE_SPLIT_LOG" in j["env"]:
+            j["env"]["MUSE_SPLIT_LOG"] = str(L.LOOP / j["env"]["MUSE_SPLIT_LOG"])
         if c_ != "none":
             gl, n, pm = c_.split(":")
             j["args"].update({"--spec-type": "ngram-mod,ngram-cache,draft-eagle3", "--model-draft": f"draft-{NAME}.gguf", "-ngld": gl, "--spec-draft-n-max": n, "--spec-draft-p-min": pm})
@@ -451,23 +528,35 @@ def speed():
             g.seek(at if lf.stat().st_size >= at else 0); log = g.read().decode("utf-8", "replace")
         if "-lv" in ex:
             (L.LOOP / "draft-trace.log").write_text(log[-6000000:], encoding="utf-8")
+        sp = j["env"].get("MUSE_SPLIT_LOG")
+        if sp and os.path.exists(sp):  # 1語ずつの計算の内訳だけを短くまとめる
+            for b in Path(sp).read_text(encoding="utf-8").split("== ")[1:]:
+                x = b.splitlines(); h = x[0].split()
+                if h[1] in ("1", "2", "64", "32") and int(h[3]) > 5:
+                    q = [y.split() for y in x[1:]]
+                    f_ = lambda kind, i: sum(float(y[i]) for y in q if y[1] == kind)
+                    say(f"    {h[1]}語 {h[3]}回: 全部 {h[5]}ms、CPU計算 {f_('CPU', 5):.1f}、GPUを待つ {f_('CPU', 3):.1f} (最後 {q[-1][3]})、GPUへ渡す {f_('GPU', 3):.1f}+{f_('GPU', 5):.1f}、単語選び {q[-1][5]}、はじめ {q[0][5]}")
+            os.remove(sp)
+        mem = [x.split("=")[-1].strip() for x in log.splitlines() if "CUDA0" in x and "buffer size" in x]
+        if sp:
+            say(f"    GPUメモリ: {mem}、{r['gpu']}")
         st = [x[-260:] for x in log.splitlines() if "statistics" in x or "acceptance" in x]
         bad = [x[-200:] for x in log.splitlines() if "error" in x.lower() or "failed" in x.lower()][:6]
         R = {k: {q: r["result"][k].get(q) for q in ("predicted_per_second", "predicted_n", "draft_n", "draft_n_accepted", "predicted_ms")} for k in ("new", "edit")} if r["result"] else None
         if r["answers"]:
             a = r["answers"]
             R = {**(R or {}), "質問の平均": sum(v["predicted_per_second"] for v in a) / len(a), "質問": [{q: v.get(q) for q in ("predicted_per_second", "predicted_n", "draft_n", "draft_n_accepted", "text")} for v in a]}
-        J[f"速さ {NAME} {c}{' 自作' if exe else ''}" + (" 質問" if r["answers"] else "")] = {"結果": R, "記録": st, "エラー": bad, "gpu": r["gpu"]}
+        J[f"速さ {NAME} {c}{' 自作' if exe else ''}{f' 温度{temp:g}' if temp else ''}" + (" 質問" if r["answers"] else "")] = {"結果": R, "記録": st, "エラー": bad, "gpu": r["gpu"]}
         put(RES, json.dumps(J, ensure_ascii=False, indent=1))
         say(f"下書き係 {c}: " + (f"会話 {R['new']['predicted_per_second']:.2f}、修正 {R['edit']['predicted_per_second']:.2f} tok/s、下書き {R['new']['draft_n']} 当たり {R['new']['draft_n_accepted']} / {R['new']['predicted_n']}語" if r["result"] else f"動きませんでした {bad}"))
 
 
 def main():
     s = env("TR_STAGE", "train")
-    if s in ("collect", "train"):
+    if s in ("collect", "train", "lens"):
         begin()
     DD.mkdir(parents=True, exist_ok=True)
-    {"collect": collect, "train": train, "export": export, "speed": speed}[s]()
+    {"collect": collect, "train": train, "export": export, "speed": speed, "lens": lens}[s]()
 
 
 if __name__ == "__main__":
