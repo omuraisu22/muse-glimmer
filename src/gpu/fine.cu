@@ -46,9 +46,9 @@ extern "C" __global__ void fn_rms(const float * o, const int64_t sd, float * rr,
     __shared__ float sh[8]; if (!(threadIdx.x & 31)) sh[threadIdx.x >> 5] = s; __syncthreads();
     if (!threadIdx.x) { float z = 0.0f; for (int i = 0; i < 8; ++i) z += sh[i]; rr[blockIdx.x] = 1.0f/sqrtf(z/6656.0f + 1e-8f); if (!blockIdx.x) *st += 1; }
 }
-extern "C" __global__ void fn_add(float * x, const float * host, const volatile uint32_t * done, const float * rr, const int64_t s01, const uint32_t * st, const uint32_t limit) {  // (26, 語数) × 256
+extern "C" __global__ void fn_add(float * x, const float * host, const volatile uint32_t * done, const float * rr, const int64_t s01, uint32_t * st, const uint32_t limit, uint32_t * hs) {  // (26, 語数) × 256。hs: 待った時間 (GPU の時計で 256 ずつ) と回数の合計を、CPU に見せる場所
     const uint32_t seq = *st; __shared__ float s[256]; __shared__ int ok; const int t = threadIdx.x, i0 = 256*blockIdx.x + t;
-    if (!t) { ok = 1; for (uint32_t n = 0; (int32_t) (*done - seq) < 0; ++n) { if (n >= limit) { ok = 0; break; } __nanosleep(300); } __threadfence_system(); }
+    if (!t) { const clock_t c0 = clock(); ok = 1; uint32_t n = 0; for (; (int32_t) (*done - seq) < 0; ++n) { if (n >= limit) { ok = 0; break; } __nanosleep(300); } __threadfence_system(); if (!blockIdx.x && !blockIdx.y) { st[2] += n ? (uint32_t) (clock() - c0) >> 8 : 0u; st[3] += n > 0; hs[0] = st[2]; hs[1] = st[3]; } }
     __syncthreads(); if (!ok) return;
     float v = fn_had(host[(size_t) blockIdx.y*6656 + i0], s); if (!(rot_s6656[i0 >> 5] >> (t & 31) & 1)) v = -v;
     x[blockIdx.y*s01 + i0] += v*rr[blockIdx.y];

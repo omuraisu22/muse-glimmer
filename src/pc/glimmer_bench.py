@@ -240,6 +240,15 @@ def aime():
     say(f"AIME 2026: {sum(x['ok'] for x in done.values())}/{len(todo)} 正解、途中で終わり {sum(x['end'] == 'length' for x in done.values())}")
 
 
+def mem():
+    """Windows の、空いているメモリと全部のメモリ (GB)"""
+    import ctypes
+
+    class M(ctypes.Structure):
+        _fields_ = [("n", ctypes.c_ulong), ("load", ctypes.c_ulong)] + [(x, ctypes.c_ulonglong) for x in ("tot", "avail", "tpf", "apf", "tv", "av", "ev")]
+    m = M(); m.n = ctypes.sizeof(m); ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m)); return m.avail / 2**30, m.tot / 2**30
+
+
 def bat():
     """会話用の起動ファイル (TR_BAT) を、画面を出さずに同じ設定で動かして、ちゃんと答えるか、速さはいくつかを見る"""
     import json, re, urllib.request
@@ -250,7 +259,7 @@ def bat():
     e, cmd = read_bat(name)
     log = L.LOOP / "bat-test.log"
     cmd = re.sub(r"--log-file \S+", lambda _: f"--log-file {log}", cmd)
-    p = subprocess.Popen(cmd, env=e, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    m0 = mem(); p = subprocess.Popen(cmd, env=e, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     u = "http://127.0.0.1:8080"
     try:
         t = time.time()
@@ -265,11 +274,12 @@ def bat():
             if time.time() - t > 300:
                 raise RuntimeError("起動に5分より長くかかった")
             time.sleep(1)
-        say(f"起動 {time.time() - t:.0f}秒、画面 {len(urllib.request.urlopen(u + '/', timeout=20).read())} バイト")
+        say(f"起動 {time.time() - t:.0f}秒、画面 {len(urllib.request.urlopen(u + '/', timeout=20).read())} バイト、メモリの空き {m0[0]:.1f} → {mem()[0]:.1f}GB (全部で {m0[1]:.1f}GB)")
         for q in ("日本の四季について、やさしく説明して。", "おすすめの朝ごはんを3つ教えて。", "Write a short Python function that checks whether a string is a palindrome.", "夜空の星はなぜまたたくの？"):
             b = json.dumps({"messages": [{"role": "user", "content": q}], "max_tokens": 400}).encode()
             r = json.load(urllib.request.urlopen(urllib.request.Request(u + "/v1/chat/completions", b, {"Content-Type": "application/json"}), timeout=300))
             say(f"{r['timings']['predicted_per_second']:.2f} tok/s {r['timings']['predicted_n']}語 [{q}] {(r['choices'][0]['message'].get('content') or '')[:120]!r}")
+        say(f"  メモリの空き {mem()[0]:.1f}GB")
     finally:
         p.kill(); p.wait()
 

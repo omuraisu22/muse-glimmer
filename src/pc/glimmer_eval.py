@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """モデルのファイルの賢さを、元のモデルとのずれで測る。TR_LIST に、測るものを「,」で並べる (IQ3=最初の3bit版、UMIX=Glimmer-smart、V110、V130 など)。
-結果は loop/eval-result.json に足していく。"""
+結果は loop/eval-result.json に足していく。V170+e7!F170 のように書くと「清書」つき (muse-fine-F170.bin。!F170*0.5 なら、しきい値を 0.5倍にして、選ぶ数を増やす)。"""
 from glimmer_core import *
 
 RES = ROOT / "loop" / "eval-result.json"
@@ -25,7 +25,7 @@ def main():
     T = torch.load(OUT / "teacher.pt")
     R = json.loads(RES.read_text(encoding="utf-8")) if RES.exists() else {}
     for k in env("TR_LIST", "IQ3").split(","):
-        p, _, kv = k.partition("~"); KVQ[0] = kv.replace("kv", "")  # ~kv4 = 会話の記録を q4_0 で持ったとき
+        p, _, fine = k.partition("!"); fine, _, gain = fine.partition("*"); p, _, kv = p.partition("~"); KVQ[0] = kv.replace("kv", "")  # ~kv4 = 会話の記録を q4_0 で持ったとき
         p, _, sparse = p.partition("+")  # +20 = 「効いている部品だけ」の計算つき、+名前 = 見積もりを作り直したもの (est-名前.pt)
         hy = p if p[:2] in ("HY", "HZ", "HM") else None  # V141 の一部の重みだけを Ora のものに取りかえた、計算上のモデル (loop/hybrid.json)
         made = OUT / p if (OUT / p).is_dir() and any((OUT / p).glob("blk.*")) else None  # glimmer_remake.py で作り直したもの
@@ -78,7 +78,10 @@ def main():
         elif hy:
             from glimmer_ora import Ora
             A.other = Ora(Path(r"D:\MuseWorkspace\ora19"), T8, DEV, decode); A.take = set(json.loads((ROOT / "loop" / "hybrid.json").read_text())[hy])
-        small = A.t["token_embd.weight"][0][1] == len(keep)
+        small = A.t["token_embd.weight"][0][1] == len(keep); FL, late, cn = None, {}, [0., 0]
+        if fine:
+            from glimmer_fine import Load, ffn2, NOW
+            FL = Load(fine)
         e = table([((A, pos[i]) if pos[i] >= 0 else (T8, i)) if small else (A, i) for i in uni], uni)
         XE, XV, sp = ev.embed(e), val.embed(e), Sparse(SPARSE, OUT / f"est-{sparse}.pt" if sparse != "20" else None) if sparse else None
         for l in range(LAYERS):
@@ -86,14 +89,20 @@ def main():
             g = norms(A, l)
             for names in (AT, FF):
                 w = {x: load(A, n_(x)) for x in names}
-                zs = sp.load(l) if sp and names is FF and l in sp.l else None
+                zs, fi = sp.load(l) if sp and names is FF and l in sp.l else None, FL.load(l) if FL and names is FF and l in FL.t else None
                 for D, S in ((ev, XE), (val, XV)):
                     for i in range(len(S)):
-                        x = S[i].to(DEV).float()
+                        x, q = S[i].to(DEV).float(), (D is ev, i)
+                        if fi:  # 清書: 足りない分は、次の層の注意のあとで足す
+                            x, c, m = ffn2(fi, x, g, w, float(gain or 1)); cn[0] += m; cn[1] += x.shape[0] * x.shape[1]; S[i] = (x + c if l == LAYERS - 1 or NOW else x).to(BF).to("cpu"); late.update({} if NOW else {q: c.to(BF).to("cpu")}); continue
+                        if names is AT and q in late:
+                            S[i] = (att(x, g, w) + late.pop(q).to(DEV).float()).to(BF).to("cpu"); continue
                         S[i] = (att(x, g, w) if names is AT else ffn(x, g, w, zs, D.ans(i) if zs is not None else None)).to(BF).to("cpu")
-                del w, zs; free()
+                del w, zs, fi; free()
             if l % 13 == 12:
                 print(f"  {k} {l + 1}/{LAYERS}層 {time.time() - t0:.0f}秒", flush=True)
+        if FL:
+            say(f"  {k}: 1語あたり {cn[0] / cn[1]:.0f}個")
         O, on, new = head(T8, keep), T8.w("output_norm.weight"), A.w("output_norm.weight")
         r = score(ev, XE, T["ev"], on, O, new, pos)
         R[k] = {"文章ごと": r.tolist(), "選ぶ用": score(val, XV, T["val"], on, O, new, pos).tolist(), "GB": (A.size_all() if p.is_dir() else p.stat().st_size) / 2**30}

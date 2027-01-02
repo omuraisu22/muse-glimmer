@@ -214,9 +214,9 @@ def layer(kind, x, g, w, p, z=None, part=None, fi=None):
                 o = o.index_put((part,), (Lin0.apply(h, z["dT"]) + (a @ e["P"].T) @ e["M"] + e["con"]) * e["out"])
             return x + rms(o, 1e-8) * N("post_ffw_norm")
         if fi is not None:
-            from glimmer_fine import Clean
+            from glimmer_fine import Clean, NOW
             a, u = M("ffn_gate", y), M("ffn_up", y); v = M("ffn_down", F.silu(a) * u); rr = torch.rsqrt((v ** 2).mean(-1, keepdim=True) + 1e-8); c = Clean.apply(y.view(-1, E), a.view(-1, NF), u.view(-1, NF), fi).view(x.shape) * rr; x = x + v * rr * N("post_ffw_norm")
-            return x + c if g["l"] == LAYERS - 1 else torch.stack((x, c))
+            return x + c if g["l"] == LAYERS - 1 or NOW else torch.stack((x, c))
         return x + rms(M("ffn_down", F.silu(M("ffn_gate", y)) * M("ffn_up", y)), 1e-8) * N("post_ffw_norm")
     x, late = (x[0], x[1]) if x.dim() == 4 else (x, 0)
     B, T = x.shape[:2]

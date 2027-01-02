@@ -39,7 +39,7 @@ def main():
         else:
             t0 = time.time(); k_, _, fine = name.partition("~"); k_, _, sparse = k_.partition("+"); late, FL = {}, None
             if fine:
-                from glimmer_fine import Load
+                from glimmer_fine import Load, ffn2, NOW
                 FL = Load(fine); gain, cn = float(env("TR_GAIN", "1")), [0., 0]
             A = T8 if name == "Q8" else open_(k_, T8); small = A.t["token_embd.weight"][0][1] == len(keep)
             X = D.embed(table([((A, pos[i]) if pos[i] >= 0 else (T8, i)) if small else (A, i) for i in uni], uni)); S = Sparse(SPARSE, OUT / f"est-{sparse}.pt" if sparse != "20" else None) if sparse else None
@@ -52,7 +52,7 @@ def main():
                     for i in range(len(X)):
                         x = X[i].to(DEV).float()
                         if fi:  # 清書: 足りない分は、次の層の注意のあとで足す
-                            y = (rms(x) * g_[l]["ffn_norm"]).view(-1, E); a, u = lin(y, w["ffn_gate"]), lin(y, w["ffn_up"]); v = lin(F.silu(a) * u, w["ffn_down"]); rr = torch.rsqrt((v ** 2).mean(-1, keepdim=True) + 1e-8); d, m, _ = fi[0].run(y, a, u, fi[1] * gain, fi[2]); cn[0] += float(m.sum()); cn[1] += len(y); c_ = (d * rr).view(x.shape); x = x + (v * rr * g_[l]["post_ffw_norm"]).view(x.shape); X[i] = (x + c_ if l == LAYERS - 1 else x).to(BF).to("cpu"); late[i] = c_.to(BF).to("cpu"); continue
+                            x, c_, n_ = ffn2(fi, x, g_[l], w, gain); cn[0] += n_; cn[1] += x.shape[0] * x.shape[1]; X[i] = (x + c_ if l == LAYERS - 1 or NOW else x).to(BF).to("cpu"); late.update({} if NOW else {i: c_.to(BF).to("cpu")}); continue
                         X[i] = (att(x, g_[l], w) + (late.pop(i).to(DEV).float() if i in late else 0) if names is AT else ffn(x, g_[l], w, zs, D.ans(i) if zs is not None else None)).to(BF).to("cpu")
                     del fi
                     del w, zs; free()

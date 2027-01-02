@@ -13,12 +13,13 @@
 #endif
 #define OG 64
 #define OU 1728
-// 層ごとの並び (行の数 nr): cst (float 2つずつ)、freq (float)、perm (16bit)、前半の行、後半の行。どれも 4096 の倍数から始まる
+// 層ごとの並び (行の数 nr、ne): cst (float 2つずつ)、freq と te (float)、perm と ix (16bit)、前半の行、後半の行、down の足りない分の行 (ne 本)。どれも 4096 の倍数から始まる
 static size_t up_(size_t x) { return (x + 4095) & ~(size_t) 4095; }
-static size_t o_perm(size_t nr) { return up_(nr * 12); }
-static size_t o_ra(size_t nr) { return o_perm(nr) + up_(nr * 2); }
+static size_t o_perm(size_t nr) { return up_(nr * 16); }
+static size_t o_ra(size_t nr) { return o_perm(nr) + up_(nr * 4); }
 static size_t o_rd(size_t nr) { return o_ra(nr) + up_(nr * FN_RA); }
-static size_t o_end(size_t nr) { return o_rd(nr) + up_(nr * FN_RD); }
+static size_t o_re(size_t nr) { return o_rd(nr) + up_(nr * FN_RD); }
+static size_t o_end(size_t nr, size_t ne) { return o_re(nr) + up_(ne * FN_RD); }
 fn_model FM;
 
 static uint8_t * grab(size_t n) {
@@ -32,17 +33,17 @@ static uint8_t * grab(size_t n) {
 }
 int fn_open(const char * path) {
     FILE * f = fopen(path, "rb"); uint8_t h[4096]; if (!f) return 0;
-    uint32_t v[5]; if (fread(h, 1, 4096, f) != 4096 || memcmp(h, "MUSEFIN3", 8)) { fclose(f); return 0; } memcpy(v, h + 8, 20); if (v[0] > 52 || v[1] != FN_E || v[2] != FN_F || v[3] != FN_RA + FN_RD) { fclose(f); return 0; }
+    uint32_t v[5]; if (fread(h, 1, 4096, f) != 4096 || memcmp(h, "MUSEFIN4", 8)) { fclose(f); return 0; } memcpy(v, h + 8, 20); if (v[0] > 52 || v[1] != FN_E || v[2] != FN_F || v[3] != FN_RA + FN_RD) { fclose(f); return 0; }
     for (uint32_t i = 0; i < v[0]; i++) {
-        struct { uint32_t l; float tau, dy, cut; uint32_t nr, no; uint64_t at; } r; memcpy(&r, h + 64 + 32 * i, 32); const uint32_t l = r.l, nr = r.nr; const uint64_t at = r.at; if (l >= 64 || nr > FN_F || nr % 256) { fclose(f); return 0; }
-        const size_t step = o_end(nr); uint8_t * p = grab(step); if (!p) { fclose(f); return 0; }
+        struct { uint32_t l; float tau, dy, cut; uint32_t nr, ne; uint64_t at; float cut2; uint32_t no[3]; } r; memcpy(&r, h + 64 + 48 * i, 48); const uint32_t l = r.l, nr = r.nr; const uint64_t at = r.at; if (l >= 64 || nr > FN_F || nr % 256 || r.ne > nr) { fclose(f); return 0; }
+        const size_t step = o_end(nr, r.ne); uint8_t * p = grab(step); if (!p) { fclose(f); return 0; }
 #ifdef _WIN32
         _fseeki64(f, (long long) at, SEEK_SET);
 #else
         fseeko(f, (off_t) at, SEEK_SET);
 #endif
         for (size_t g = 0; g < step; ) { const size_t want = step - g < ((size_t) 1 << 26) ? step - g : (size_t) 1 << 26, k = fread(p + g, 1, want, f); if (!k) break; g += k; }
-        FM.nb[l] = (int) nr/256; FM.cst[l] = (const float *) p; FM.freq[l] = (const float *) p + 2*nr; FM.perm[l] = (const uint16_t *) (p + o_perm(nr)); FM.ra[l] = p + o_ra(nr); FM.rd[l] = p + o_rd(nr); FM.tau[l] = r.tau; FM.dy[l] = r.dy; FM.cut[l] = r.cut; FM.n++;
+        FM.nb[l] = (int) nr/256; FM.cst[l] = (const float *) p; FM.freq[l] = (const float *) p + 2*nr; FM.te[l] = FM.freq[l] + nr; FM.perm[l] = (const uint16_t *) (p + o_perm(nr)); FM.ix[l] = FM.perm[l] + nr; FM.re[l] = r.ne ? p + o_re(nr) : 0; FM.cut2[l] = r.cut2; for (uint32_t k = 0; k < nr; k++) if (FM.ix[l][k] != 0xffff && FM.ix[l][k] >= r.ne) { fclose(f); return 0; } FM.ra[l] = p + o_ra(nr); FM.rd[l] = p + o_rd(nr); FM.tau[l] = r.tau; FM.dy[l] = r.dy; FM.cut[l] = r.cut; FM.n++;
     }
     fclose(f); return FM.n;
 }
@@ -89,7 +90,7 @@ static int32_t PG[4][FN_F], PU[4][FN_F]; static volatile uint32_t PF[4][FN_F / P
 #define GRP 80  // s16 があふれない数
 // まず gate と up の足りない分を計算して、出力の直しが大きい部品だけ、down の行を読んで足す
 void fn_part(int layer, const fn_ent * e, int n, const int8_t * y, const int32_t * ys, float * acc, char * used, uint32_t pre) {
-    const uint8_t * R = FM.ra[layer], * D = FM.rd[layer]; const float dy = FM.dy[layer], cut = FM.cut[layer]; static const uint8_t zero[1664] __attribute__((aligned(64)));
+    const uint8_t * R = FM.ra[layer], * D = FM.rd[layer], * X = FM.re[layer]; const uint16_t * ix = FM.ix[layer]; const float * te = FM.te[layer], cut2 = FM.cut2[layer]; const float dy = FM.dy[layer], cut = FM.cut[layer]; static const uint8_t zero[1664] __attribute__((aligned(64)));
     int16_t s[FN_E] __attribute__((aligned(64))); memset(s, 0, sizeof s);
 #define RW(i) (R + (size_t) e[i].j * FN_RA)
     const int32_t * pg = PG[pre & 3], * pu = PU[pre & 3]; const volatile uint32_t * pf = PF[pre & 3];
@@ -97,12 +98,13 @@ void fn_part(int layer, const fn_ent * e, int n, const int8_t * y, const int32_t
     for (int i = 0; i < n && i < 2; i++) if (!HAVE(i)) fetch(RW(i), 0, FN_RA);
     for (int i = 0; i < n; ) {
         const int t = e[i].t; int m = 0; float h[GRP], mx = 0; const uint8_t * r[GRP + 3]; const int8_t * yt = y + (size_t) t * FN_E; const float ysum = 1.5f * (float) ys[t];
-        for (; i < n && e[i].t == t && m < GRP; i++) {
+        for (; i < n && e[i].t == t && m < GRP - 1; i++) {
             if (i + 2 < n && !HAVE(i + 2)) fetch(RW(i + 2), 0, FN_RA);
             const uint8_t * p = RW(i); const float * sc = (const float *) p; int32_t g, u; if (HAVE(i)) { atomic_thread_fence(memory_order_acquire); g = pg[e[i].j]; u = pu[e[i].j]; } else dot2(p + OG, p + OU, yt, &g, &u);
             const __m128 au = _mm_cvtph_ps(_mm_cvtsi32_si128((int) e[i].a | (int) e[i].u << 16)); const float a0 = _mm_cvtss_f32(au), u0 = _mm_cvtss_f32(_mm_movehdup_ps(au));
-            const float a1 = a0 + sc[0]*dy*((float) g - ysum), u1 = u0 + sc[1]*dy*((float) u - ysum), d = (silu(a1)*u1 - silu(a0)*u0)*sc[2], w = fabsf(d);
+            const float a1 = a0 + sc[0]*dy*((float) g - ysum), u1 = u0 + sc[1]*dy*((float) u - ysum), s1 = silu(a1)*u1, d = (s1 - silu(a0)*u0)*sc[2], w = fabsf(d);
             if (w > cut) { h[m] = d; mx = fmaxf(mx, w); r[m] = D + (size_t) e[i].j * FN_RD; fetch(r[m++], 0, FN_RD); }
+            if (X && ix[e[i].j] != 0xffff) { const float q = s1*te[e[i].j], v = fabsf(q); if (v > cut2) { h[m] = q; mx = fmaxf(mx, v); r[m] = X + (size_t) ix[e[i].j] * FN_RD; fetch(r[m++], 0, FN_RD); } }  // GPU の down の誤差の分
         }
         if (!m) continue;
         const float S = mx/127.0f, iS = 127.0f/mx; int8_t k[GRP + 3]; int sum = 0; for (int z = 0; z < m; z++) { k[z] = (int8_t) lrintf(h[z]*iS); sum += k[z]; } for (int z = m; z < m + 3; z++) { k[z] = 0; r[z] = zero; }
