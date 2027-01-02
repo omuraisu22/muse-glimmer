@@ -70,7 +70,7 @@ FNI void fn_had4(float (&v)[4], const int lane) {
     for (int j = 0; j < 4; ++j) v[j] *= 0.08838834764831845f;
 }
 struct fn_in_ {
-    float * x, * dst; const float * mul; block_q8_1 * q; int64_t sx; float eps; int32_t add, tap;
+    float * x, * dst; const float * mul; block_q8_1 * q; int64_t sx; float eps; int32_t add, tap;  // add 1: 「清書」の分、2: 「あと足し」の分 (待った時間を別に数える)
     const float * host; const volatile uint32_t * done; const float * rr; uint32_t * st, * hs; uint32_t limit;  // 足す分
     uint32_t job; int8_t * hy; uint32_t * tag; uint2 * bell; float idy;  // CPU に渡す分
 };
@@ -79,7 +79,7 @@ extern "C" __global__ void fn_in(const fn_in_ P) {  // (語数) × 832。1つの
 #pragma unroll
     for (int g = 0; g < 2; ++g) { x[g] = px[f + 32*g]; sg[g] = rot_s6656[8*w + 4*g + (lane >> 3)] >> (4*lane & 31); }
     if (P.add) {
-        if (!t) { if (!row) { P.hs[4] = seq; __threadfence_system(); } const clock_t c0 = clock(); ok = 1; uint32_t n = 0; for (; (int32_t) (*P.done - seq) < 0; ++n) { if (n >= P.limit) { ok = 0; break; } __nanosleep(300); } __threadfence_system(); if (!row) { P.st[2] += n ? (uint32_t) (clock() - c0) >> 8 : 0u; P.st[3] += n > 0; P.hs[0] = P.st[2]; P.hs[1] = P.st[3]; } }
+        if (!t) { if (!row) { P.hs[4] = seq; __threadfence_system(); } const clock_t c0 = clock(); ok = 1; uint32_t n = 0; for (; (int32_t) (*P.done - seq) < 0; ++n) { if (n >= P.limit) { ok = 0; break; } __nanosleep(300); } __threadfence_system(); if (!row) { const int j = P.add == 2 ? 10 : 2; P.st[j] += n ? (uint32_t) (clock() - c0) >> 8 : 0u; P.st[j + 1] += n > 0; uint32_t * hs = P.hs + (P.add == 2 ? 8 : 0); hs[0] = P.st[j]; hs[1] = P.st[j + 1]; if (P.add == 2 && !ok) hs[2] = seq; } }
         __syncthreads();
         if (ok) { const float r = P.rr[row]; const float4 * ph = (const float4 *) (P.host + (size_t) row*6656); float4 h[2];
 #pragma unroll

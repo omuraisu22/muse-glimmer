@@ -9,7 +9,7 @@ TR_LORA=32 を付けると、TR_LORA_ON の重みの横に「直し役」(LoRA�
 このときはモデルを書き出さず、best.pt と lora.npz (直し役だけ) を残す。
 TR_FINE=F190 を付けると、「清書」(muse-fine-F190.bin。CPU が大事な部品だけ直す分) が入った形のまま学習する。清書のほうも、行ごとの倍率だけをいっしょに学習して、muse-fine-<新しい名前>.bin に書き出す (TR_FINE_FIX=1 なら変えない)。
 TR_FRONT=e9 を付けると、学習しない 0〜10層は、CPU の部品しぼりと見積もり (est-e9.pt) の入った形で流す。
-「分け合い」のモデル (cpu.<層>.pt がある) なら、CPU が持つ部品の行ごとの倍率も、いっしょに学習する。"""
+「分け合い」のモデル (cpu.<層>.pt がある) なら、CPU が持つ部品の行ごとの倍率も、いっしょに学習する。「あと足し」(glimmer_side.py) が付いていれば、その倍率も。"""
 import shutil
 from concurrent.futures import ThreadPoolExecutor
 from glimmer_core import *
@@ -31,6 +31,8 @@ LMUL = float(env("TR_LORA_LR", "10"))  # 直し役の歩幅は、倍率の何倍
 FINE, FRONT = env("TR_FINE", ""), env("TR_FRONT", "")
 CP = ("c_g", "c_u", "c_d", "c_e")  # 「清書」の行ごとの倍率 (gate、up、down、down の誤差)
 PP = ("p_g", "p_u", "p_d")  # 「分け合い」で CPU が持つ部品の、行ごとの倍率 (gate、up、down)
+SOON = int(env("TR_SOON", "2"))  # 「あと足し」を、遅らせずにすぐ足す層の数 (うしろから)
+QQ = ("q_r", "q_o", "q_b")  # 「あと足し」(glimmer_side.py) の、縮めた数ごとの倍率・出力ごとの倍率・足す数
 SIZE = {}  # 直し役の大きさの目安: (層, 重み) → 入力と出力の大きさ
 AVG = float(env("TR_AVG", "0"))  # 0.95 なら、倍率そのものではなく、最近の約20歩をならした平均で確かめて、書き出す (1歩に文章4本なので、1歩ごとのゆれが大きい)
 EVERY = int(env("TR_EVERY", "10"))  # 何歩ごとに、選ぶ用の文章で確かめるか
@@ -193,14 +195,17 @@ class Part:
     """「分け合い」で CPU が持つ部品の重み。回転した入力で使う"""
 
     def __init__(self, f):
-        self.f = f; self.n = len(torch.load(f, map_location="cpu")["sel"])
+        self.f = f; c = torch.load(f, map_location="cpu"); self.n, self.r = len(c["sel"]), len(c["sp"]) if "sp" in c else 0
 
     def read(self):
         return torch.load(self.f, map_location="cpu")
 
     def get(self):
         q = AHEAD.pop(self, None); c = q.result() if q else self.read(); f = lambda k: (c["q" + k].to(DEV).float() * c["s" + k].to(DEV)[:, None]).to(BF)
-        return {"g": f("g"), "u": f("u"), "d": (c["qd"].to(DEV).float() * c["od"].to(DEV)[:, None] * c["sd"].to(DEV)).to(BF)}
+        o = {"g": f("g"), "u": f("u"), "d": (c["qd"].to(DEV).float() * c["od"].to(DEV)[:, None] * c["sd"].to(DEV)).to(BF)}
+        if "qp" in c:  # あと足し
+            o.update(P=(c["qp"].to(DEV).float() * c["sp"].to(DEV)[:, None]).to(BF), M=(c["qm"].to(DEV).float() * c["om"].to(DEV)[:, None] * c["sm"].to(DEV)).to(BF), b=c["bm"].to(DEV), bs=c["bs"])
+        return o
 
 
 def layer(kind, x, g, w, p, z=None, part=None, fi=None, cp=None):
@@ -237,7 +242,11 @@ def layer(kind, x, g, w, p, z=None, part=None, fi=None, cp=None):
         v = M("ffn_down", F.silu(M("ffn_gate", y)) * M("ffn_up", y))
         if cp is not None:
             r = ((y * g["sg"][E]).view(*y.shape[:-1], -1, 128) @ g["had"]).view(y.shape); k = [torch.exp(p[a]) if a in p else 1 for a in PP]; v = v + Lin0.apply(F.silu(Lin0.apply(r, cp["g"]) * k[0]) * Lin0.apply(r, cp["u"]) * k[1] * k[2], cp["d"])
-        return x + rms(v, 1e-8) * N("post_ffw_norm")
+        x = x + rms(v, 1e-8) * N("post_ffw_norm")
+        if cp is not None and "P" in cp:  # 「あと足し」: 次の層の注意のあとで足す (51層の直前と最後だけは、すぐに足す)
+            k = [p.get(a) for a in QQ]; e_ = lambda t: 1 if t is None else torch.exp(t); o = Lin0.apply(Lin0.apply(r, cp["P"]) * e_(k[0]), cp["M"]) * e_(k[1]) + cp["b"] + (0 if k[2] is None else k[2] * cp["bs"])
+            o = (o.view(*o.shape[:-1], -1, 128) @ g["had"]).view(o.shape) * g["sg"][E]; return x + o if g["l"] >= LAYERS - SOON else torch.stack((x, o))
+        return x
     x, late = (x[0], x[1]) if x.dim() == 4 else (x, 0)
     B, T = x.shape[:2]
     X = rms(x) * N("attn_norm")
@@ -332,7 +341,7 @@ def main():
             if l in P:
                 P[l].update({k: zero(FL.t[l][3]) for k in CP[:3]}); P[l].update({CP[3]: zero(FL.t[l][5])} if FL.t[l][5] else {})
     for l in CPU:
-        P[l].update({k: zero(CPU[l].n) for k in PP})
+        P[l].update({k: zero(CPU[l].n) for k in PP}); P[l].update(dict(zip(QQ, (zero(CPU[l].r), zero(E), zero(E)))) if CPU[l].r else {})
     home = lambda n: "cpu" if n.startswith("e_") else DEV
     P["on"] = {"on": zero(E)}
     m1, m2 = ({l: {n: torch.zeros(v.shape) for n, v in q.items()} for l, q in P.items()} for _ in range(2))  # GPUメモリを空けるため、CPU に置く
@@ -470,7 +479,7 @@ def main():
                 for kind, names, own in reversed(PARTS):
                     w, z_, fi, cp = {n_: W[l, n_].get(P[l].get("d_" + n_)) for n_ in names}, slow(l) if kind == "ffn" else None, clean(l, kind), cpu(l, kind)
                     ahead(l, kind, -1)
-                    ks = [k_ for k_ in list(own) + [a_ + n_ for a_ in ("s_", "d_", "la_", "lb_") for n_ in names] + (["e_P", "e_M", "e_con", "e_out"] if z_ else []) + (list(CP) if fi else []) + (list(PP) if cp else []) if k_ in P[l]]
+                    ks = [k_ for k_ in list(own) + [a_ + n_ for a_ in ("s_", "d_", "la_", "lb_") for n_ in names] + (["e_P", "e_M", "e_con", "e_out"] if z_ else []) + (list(CP) if fi else []) + (list(PP + QQ) if cp else []) if k_ in P[l]]
                     with torch.enable_grad():
                         x1 = H.pop().to(DEV).float().requires_grad_()
                         p = {k_: P[l][k_].to(DEV).detach().requires_grad_() for k_ in ks}
@@ -552,7 +561,10 @@ def main():
                     q["s"] = [(o_, s_ * k[k.shape[0] - s_.shape[0]:, k.shape[1] - s_.shape[1]:]) for o_, s_ in q["s"]]
             save(q, DIR / n_)
         for l in CPU:
-            c, k = CPU[l].read(), [P[l][a].cpu().exp() for a in PP]; c["sg"], c["su"], c["ru"], c["sd"], c["nd"] = c["sg"] * k[0], c["su"] * k[1], c["ru"] * k[1], c["sd"] * k[2], c["nd"] * k[2]; save(c, DIR / f"cpu.{l}.pt")
+            c, k = CPU[l].read(), [P[l][a].cpu().exp() for a in PP]; c["sg"], c["su"], c["ru"], c["sd"], c["nd"] = c["sg"] * k[0], c["su"] * k[1], c["ru"] * k[1], c["sd"] * k[2], c["nd"] * k[2]
+            if CPU[l].r:
+                k = [P[l][a].cpu() for a in QQ]; c.update(sp=c["sp"] * k[0].exp(), om=c["om"] * k[1].exp(), bm=c["bm"] + k[2] * c["bs"])
+            save(c, DIR / f"cpu.{l}.pt")
         say(f"できました: {DIR.name}"); return
     o = G / f"Muse-Glimmer-1.5-30B-TR-{NAME}.gguf"
     say("新しいモデルを書き出しています (約8GB)")

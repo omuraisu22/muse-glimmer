@@ -32,12 +32,15 @@ def part(A, name):
     with open(str(o) + ".part", "wb") as f:
         f.write(head)
         for i, l in enumerate(L):
-            c = torch.load(A.dir / f"cpu.{l}.pt", map_location="cpu"); n = len(c["sel"]); assert n % 64 == 0; struct.pack_into("<IIffQ", head, 64 + 48 * i, l, n, c["dy"], eps, at)
+            c = torch.load(A.dir / f"cpu.{l}.pt", map_location="cpu"); n = len(c["sel"]); assert n % 64 == 0; d = int(env("TR_LATE", "0"))
+            if "qp" not in c and d:  # 速さの確かめ用: 中身が 0 の「あと足し」
+                z_ = torch.zeros; c.update(qp=torch.randint(-8, 8, (d, E), dtype=torch.int8), sp=z_(d), qm=torch.randint(-8, 8, (E, d), dtype=torch.int8), sm=z_(d), om=z_(E), bm=z_(E))
+            r = len(c["sp"]) if "qp" in c else 0; assert r % 8 == 0; struct.pack_into("<IIffQI", head, 64 + 48 * i, l, n, c["dy"], eps, at, r)
             b = torch.cat((c["sg"], c["su"], c["sd"], c["ru"] * c["nd"] * 2.5, c["nd"], c["od"])).float().numpy().astype("<f4").tobytes(); b += b"\0" * (pad(len(b)) - len(b)); f.write(b); at += len(b)
-            for k in ("qg", "qu", "qd"):
-                q = c[k] if k != "qd" else c[k].T.contiguous(); b = pack4(q).numpy().tobytes(); assert len(b) == n * E // 2; b += b"\0" * (pad(len(b)) - len(b)); f.write(b); at += len(b)
+            for k in ("qg", "qu", "qd") + (("s", "qp", "qm") if r else ()):
+                b = torch.cat((c["sp"], c["sm"], c["om"], c["bm"])).float().numpy().astype("<f4").tobytes() if k == "s" else pack4(c[k].T.contiguous() if k in ("qd", "qm") else c[k]).numpy().tobytes(); assert k == "s" or len(b) == (r if k in ("qp", "qm") else n) * E // 2; b += b"\0" * (pad(len(b)) - len(b)); f.write(b); at += len(b)
         f.seek(0); f.write(head)
-    os.replace(str(o) + ".part", o); say(f"できました: {o.name}  {at / 1e6:.0f}MB ({len(L)}層、CPU の部品 {n}個)")
+    os.replace(str(o) + ".part", o); say(f"できました: {o.name}  {at / 1e6:.0f}MB ({len(L)}層、CPU の部品 {n}個、あと足し {r}個)")
 
 
 def main():

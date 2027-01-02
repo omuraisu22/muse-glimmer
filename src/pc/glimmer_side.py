@@ -1,0 +1,160 @@
+#!/usr/bin/env python3
+"""「あと足し」: 圧縮で残ったずれを、FFN の入力からの直線の式 (R個に縮めて広げる、4bit の2枚の重み) で取り戻す。
+「分け合い」の CPU が、手のあいているとき (GPU が次の層の注意を計算しているあいだ) に計算して、次の層の注意のあとで足す (51層の直前と、最後だけは、すぐに足す)。
+元のモデルと圧縮したモデルに同じ文章を流しながら、1層ずつ
+ (1) CPU が持つ部品の down を、そこまでのずれが一番小さくなるように決め直す (計算の量は変わらない)
+ (2) 次の層の注意のあとのずれ (前の層から残っている分も) を、この層の FFN の入力から当てる式を作る
+手がかりは、圧縮に使っていない文章。効かせ方 (ならし) は、手がかりにも使わない文章で選ぶ。
+TR_BASE のモデルに足して、glimmer/v2/<TR_NAME>/ に置く (GPU の重みは同じもの。cpu.<層>.pt だけが変わる)。とちゅうで止めても、できた層は使い回す。"""
+import shutil
+from concurrent.futures import ThreadPoolExecutor
+from glimmer_core import *
+from glimmer_attr import open_
+from glimmer_est import q4
+from glimmer_lab import had
+import glimmer_remake as re_
+
+BASE, NAME, FRONT = env("TR_BASE", "V200"), env("TR_NAME", "S200"), env("TR_FRONT", "e7")
+R, RIDGE, REFIT = int(env("TR_RANK", "1024")), (.01, .03, .1, .3, 1.), env("TR_REFIT", "1") == "1"
+TOK, USED = int(env("TR_TOKENS", "125000")), int(env("TR_USED", "240000"))
+DIR = OUT / NAME
+NOW = LAYERS - int(env("TR_SOON", "2"))  # この層から先の分は、遅らせずにすぐ足す
+
+
+def side_w(c):
+    """あと足しの重み。入力は回転したもの、出力は回転したまま"""
+    f = lambda k: c[k].to(DEV).float()
+    return {"P": f("qp") * f("sp")[:, None], "M": f("qm") * f("om")[:, None] * f("sm"), "b": f("bm")}
+
+
+def side(y8, w):
+    """y8: FFN の入力 (回転して int8 に丸めたもの)。返り値: 足す分 (ふつうの向き)"""
+    return had((y8 @ w["P"].T) @ w["M"].T + w["b"], 1) * re_.SG[E] if y8.dim() == 2 else side(y8.reshape(-1, E), w).view(y8.shape)
+
+
+def main():
+    begin(); from glimmer_calib import mix
+    z = np.load(DATA); keep, tiny = z["keep"], int(env("V2_TEST", "0")) > 0; T8 = Gguf(Q8); A = open_(BASE, T8); SG = re_.SG; t0 = time.time(); DIR.mkdir(exist_ok=True)
+    split = sorted(int(f.name.split(".")[1]) for f in A.dir.glob("cpu.*.pt")); L0 = split[0]
+    for f in A.dir.iterdir():
+        if not f.name.startswith("cpu.") and f.suffix != ".part" and f.name not in ("state.pt", "best.pt") and not (DIR / f.name).exists():
+            try:
+                os.link(f, DIR / f.name)
+            except OSError:
+                shutil.copyfile(f, DIR / f.name)
+    if tiny:
+        a = mix(4000, 1, True)[0]; b = mix(4000, 2, True)[1]; parts = [a, b]
+    else:
+        a, b = mix(USED, 1)[0], mix(USED + TOK, 1)[0]; old = {r.tobytes() for r in a.ids}; i = np.array([k for k, r in enumerate(b.ids) if r.tobytes() not in old]); i = np.random.default_rng(11).permutation(i); h = max(8, len(i) // 9)
+        parts = [Docs({"x_ids": b.ids[q], "x_p": b.p[q], "x_n": b.n[q], "x_ja": b.ja[q]}, "x") for q in (i[h:], i[:h])]
+    val, ev = Docs(z, "val", pick=np.array([0, 9]) if tiny else None), Docs(z, "ev", pick=np.array([0, 20]) if tiny else None); Ds = [*parts, val, ev]
+    say(f"「あと足し」を作ります: {BASE} → {NAME} ({L0}〜{split[-1]}層、{R}個)。手がかり {len(Ds[0].n)}本 {int(Ds[0].n.sum())}語、選ぶ用 {len(Ds[1].n)}本 {int(Ds[1].n.sum())}語")
+    pos = np.full(1 << 18, -1, np.int64); pos[keep] = np.arange(len(keep)); uni = np.unique(np.concatenate([d.ids.ravel() for d in Ds])); small = A.t["token_embd.weight"][0][1] == len(keep)
+    tab = table([(T8, i) for i in uni], uni); XO = [d.embed(tab) for d in Ds]; tab = table([((A, pos[i]) if pos[i] >= 0 else (T8, i)) if small else (A, i) for i in uni], uni); XB = [d.embed(tab) for d in Ds]; del tab; XC = [[x.clone() for x in X] for X in XB[2:]]; free()  # XC: 直す前のモデルの流れ (くらべる用)
+    fs = Sparse(SPARSE, OUT / f"est-{FRONT}.pt") if FRONT else None; nm = lambda l, x: f"blk.{l}.{x}.weight"; G8, GA = [norms(T8, l) for l in range(LAYERS)], [norms(A, l) for l in range(LAYERS)]
+    gf = next((p for p in (OUT / "grad-g1.pt", Path(r"D:\MuseWorkspace\glimmer-old\to-hdd-0101\v2") / "grad-g1.pt") if p.exists()), None); GR = torch.load(gf, map_location="cpu")["row"] if gf else {}
+    ex = ThreadPoolExecutor(1); read = lambda l: {x: T8.raw(nm(l, x)) for x in AT + FF}; nxt = ex.submit(read, 0); J = {}; YS = None; f32 = lambda x: x.to(DEV).float()
+    cells = lambda sets=range(4): ((s, k) for s in sets for k in range(len(XB[s])))
+    wt = lambda x: torch.rsqrt((x ** 2).mean(-1, keepdim=True) + 1e-5)  # 単語の重さ: その場所の数の大きさで割る (この先の計算は、大きさをそろえてから読むため)
+
+    def gap(B):  # 確かめ用の文章 (val と ev) の、ずれの大きさ (もとの数に対する %)
+        e = s = 0.
+        for j, X in enumerate(B):
+            for k in range(len(X)):
+                o = f32(XO[2 + j][k]); u = Ds[2 + j].use(k, 0) & (torch.arange(o.shape[1], device=DEV)[None] > 0); w = wt(o); e += float((((f32(X[k]) - o) * w) ** 2).sum(-1)[u].sum()); s += float(((o * w) ** 2).sum(-1)[u].sum())
+        return 100 * e / max(s, 1e-30)
+
+    def fit(l, c):  # l層の FFN の入力 (YS) から、いまのずれ (XO − XB) を当てる式
+        S = [torch.zeros((E, E), device=DEV) for _ in range(2)]; C = [torch.zeros((E, E), device=DEV) for _ in range(2)]; my, mt, n = [0, 0], [0, 0], [0., 0.]
+        for s, k in cells(range(2)):
+            o, u = f32(XO[s][k]), Ds[s].use(k); w = wt(o)[u]; t = (o - f32(XB[s][k]))[u] * w; y = f32(YS[s][k])[u] * c["dy"] * w; S[s].addmm_(y.T, y); C[s].addmm_(y.T, t); my[s] = my[s] + (y * w).sum(0); mt[s] = mt[s] + (t * w).sum(0); n[s] += float((w ** 2).sum())
+        my, mt = [v / m for v, m in zip(my, n)], [v / m for v, m in zip(mt, n)]; S0 = S[0] / n[0]; S1 = S[1] / n[1]; C1 = C[1] / n[1]; S[0].div_(n[0]).sub_(torch.outer(my[0], my[0])); C[0].div_(n[0]).sub_(torch.outer(my[0], mt[0])); del C[1], S[1]
+        # 確かめ用のほうは、手がかりの平均を引いた形にそろえる
+        S1 = S1 - torch.outer(my[0], my[1]) - torch.outer(my[1], my[0]) + torch.outer(my[0], my[0]); C1 = C1 - torch.outer(my[0], mt[1]) - torch.outer(my[1], mt[0]) + torch.outer(my[0], mt[0])
+        q = GR.get((min(l + 1, LAYERS - 1), "ffn_down")); d = torch.ones(E, device=DEV) if q is None else (q.to(DEV) / GA[min(l + 1, LAYERS - 1)]["post_ffw_norm"] ** 2); d = (d / d.median()).clamp(.05, 20).sqrt(); mean = S[0].diagonal().mean(); best = None; g_ = torch.Generator(device=DEV).manual_seed(l)
+        for al in RIDGE:
+            L = torch.linalg.cholesky(S[0] + al * mean * torch.eye(E, device=DEV)); U = torch.linalg.solve_triangular(L, C[0], upper=False) * d; Q = torch.linalg.qr(torch.randn(E, R + 128, device=DEV, generator=g_))[0]
+            for _ in range(3):
+                Q = torch.linalg.qr(U.T @ (U @ Q))[0]
+            W = U @ Q; _, v = torch.linalg.eigh(W.T @ W); v = v.flip(1)[:, :R]; P = torch.linalg.solve_triangular(L.T, W @ v, upper=True).T; V = (Q @ v).T; r = float(((P @ S1) * P).sum() - 2 * ((P @ C1 * d) * V).sum())
+            if best is None or r < best[0]:
+                best = r, al, P, V / d
+            del L, U, Q, W, v; free()
+        r, al, P, M = best; del S1, C1, C; S.clear(); free()
+        qp, sp = q4(P, S0); Pq = qp.float() * sp[:, None]; A_ = Pq @ S0 @ Pq.T; M = had(M * SG[E], 1); sm = (M ** 2).mean(1).sqrt().clamp_min(1e-20); qm, om = q4((M / sm[:, None]).T.contiguous(), A_ * sm[:, None] * sm); Mq = qm.float() * om[:, None] * sm; bs = float(((Mq @ A_) * Mq).sum(1).mean().sqrt()); b = had((mt[0] * SG[E])[None], 1)[0] - ((my[0] @ Pq.T) * sm) @ qm.float().T * om
+        c.update(qp=qp.cpu(), sp=sp.cpu(), qm=qm.cpu(), sm=sm.cpu(), om=om.cpu(), bm=b.cpu(), bs=bs); return al
+
+    def add(l, c):  # あと足しを足す
+        w = side_w(c)
+        for s, k in cells():
+            XB[s][k] = (f32(XB[s][k]) + side(f32(YS[s][k]) * c["dy"], w)).to(BF).to("cpu")
+
+    def give(l, c, g0):  # あと足しを作って、足して、記録する
+        how = "前に作ったもの" if "qp" in c else None; al = fit(l, c) if how is None else 0; add(l, c); free(); g1, g2 = gap(XB[2:]), gap(XC); J[l].update({"あと足しの前": g0, "あと": g1, "直さない場合": g2, "ならし": al}); save(c, DIR / f"cpu.{l}.pt"); put(ROOT / "loop" / f"side-{NAME}.json", json.dumps(J, ensure_ascii=False))
+        say(f"  {l}層 ずれ {g0:.3f}% → {g1:.3f}% (ならし {how or al}{J[l].get('down', '')})、直さない場合 {g2:.3f}%  ({(time.time() - t0) / 60:.1f}分、{vram()})")
+    last = None
+    for l in range(LAYERS):
+        raw = nxt.result(); nxt = ex.submit(read, l + 1) if l + 1 < LAYERS else None; g8, g = G8[l], GA[l]; got = lambda x: decode(raw.pop(x), *T8.t[nm(l, x)][:2]).to(BF)
+        # ---- 注意
+        w = {x: got(x) for x in AT}
+        for X in XO:
+            for k in range(len(X)):
+                X[k] = att(f32(X[k]), g8, w).to(BF).to("cpu")
+        w = {x: A.w(nm(l, x)).to(BF) for x in AT}
+        for X in (*XB, *XC):
+            for k in range(len(X)):
+                X[k] = att(f32(X[k]), g, w).to(BF).to("cpu")
+        del w; free()
+        if last is not None:  # 前の層の分を、ここで足す
+            give(*last, gap(XB[2:])); last = None
+        # ---- FFN
+        w8 = {x: got(x) for x in FF}
+        if l not in split:
+            for X in XO:
+                for k in range(len(X)):
+                    X[k] = ffn(f32(X[k]), g8, w8).to(BF).to("cpu")
+            del w8; free(); w = {x: A.w(nm(l, x)).to(BF) for x in FF}; zs = fs.load(l) if fs and l in fs.l else None
+            for D, X in (*zip(Ds, XB), *zip(Ds[2:], XC)):
+                for k in range(len(X)):
+                    X[k] = ffn(f32(X[k]), g, w, zs, D.ans(k)).to(BF).to("cpu")
+            del w, zs; free(); print(f"  {l + 1}/{LAYERS}層 {time.time() - t0:.0f}秒", flush=True); continue
+        for X in XO:
+            for k in range(len(X)):
+                X[k] = ffn(f32(X[k]), g8, w8).to(BF).to("cpu")
+        del w8; free(); J[l] = {}; f = DIR / f"cpu.{l}.pt"; made = f.exists(); c0 = torch.load(A.dir / f"cpu.{l}.pt", map_location="cpu"); c = torch.load(f, map_location="cpu") if made else dict(c0)
+        w = {x: re_.reopen(A.enc, A.dir / nm(l, x)) for x in FF}; pn = g["post_ffw_norm"]; cw = lambda c: {"g": (c["qg"].to(DEV).float() * c["sg"].to(DEV)[:, None]).to(BF), "u": (c["qu"].to(DEV).float() * c["su"].to(DEV)[:, None]).to(BF), "d": (c["qd"].to(DEV).float() * c["od"].to(DEV)[:, None] * c["sd"].to(DEV)).to(BF)}; cp, old = cw(c), cw(c0)
+        y8 = lambda y: (had((y * SG[E]).reshape(-1, E), 1) / c["dy"]).round().clamp(-127, 127).view(y.shape)
+        run = lambda y, r, cp: (lin(mid(y, w), w["ffn_down"]), F.silu(lin(r * c["dy"], cp["g"])) * lin(r * c["dy"], cp["u"]))  # GPU の分、CPU の部品の動き
+        if REFIT and not made:  # CPU が持つ部品の down を決め直す
+            n = len(c["sel"]); H = [torch.zeros((n, n), device=DEV) for _ in range(2)]; B = [torch.zeros((n, E), device=DEV) for _ in range(2)]; m = [0., 0.]
+            for s, k in cells(range(2)):
+                if s == 0 and k % 2 and not tiny:
+                    continue
+                x, o, u = f32(XB[s][k]), f32(XO[s][k]), Ds[s].use(k); x, o = x[u], o[u]; y = rms(x) * g["ffn_norm"]; v, h = run(y, y8(y), cp); v = v + lin(h, cp["d"]); q = torch.rsqrt((v ** 2).mean(-1, keepdim=True) + 1e-8); w_ = wt(o); h = h * q * w_; t = (o - x - v * q * pn) / pn * w_; H[s].addmm_(h.T, h); B[s].addmm_(h.T, t); m[s] += float((w_ ** 2).sum())
+            H, B = [a / b for a, b in zip(H, m)], [a / b for a, b in zip(B, m)]; sc = H[0].diagonal().clamp_min(1e-20).sqrt(); bst = (0., None, 0); I = torch.eye(n, device=DEV); wo = pn ** 2
+            for al in (.003, .01, .03, .1, .3, 1.):
+                D = torch.cholesky_solve(B[0] / sc[:, None], torch.linalg.cholesky(H[0] / sc[:, None] / sc + al * I)) / sc[:, None]; r = float((((H[1] @ D) * D - 2 * D * B[1]) * wo).sum())
+                if r < bst[0]:
+                    bst = r, D, al
+            if bst[1] is not None:
+                W = cp["d"].float() + bst[1].T; sd = (W ** 2).mean(0).sqrt().clamp_min(1e-20); q, od = q4(W / sd, H[0] * sd[:, None] * sd); a_ = (cp["d"].float() * pn[:, None]).norm(dim=0); c.update(qd=q.cpu(), sd=sd.cpu(), od=od.cpu()); cp = cw(c); c["nd"] = (c["nd"].to(DEV) * (cp["d"].float() * pn[:, None]).norm(dim=0) / a_.clamp_min(1e-20)).cpu()
+            J[l]["down"] = f"、down の決め直し {bst[2]}"; del H, B, sc, I, bst; free()
+        YS = [[None] * len(X) for X in XB]
+        for s, k in cells():
+            x = f32(XB[s][k]); y = rms(x) * g["ffn_norm"]; r = y8(y); YS[s][k] = r.to(torch.int8).to("cpu"); v, h = run(y, r, cp); XB[s][k] = (x + rms(v + lin(h, cp["d"]), 1e-8) * pn).to(BF).to("cpu")
+        for X in XC:
+            for k in range(len(X)):
+                x = f32(X[k]); y = rms(x) * g["ffn_norm"]; v, h = run(y, y8(y), old); X[k] = (x + rms(v + lin(h, old["d"]), 1e-8) * pn).to(BF).to("cpu")
+        del w, cp, old; free()
+        if l >= NOW:
+            give(l, c, gap(XB[2:]))
+        else:
+            last = l, c
+    T = torch.load(OUT / "teacher.pt") if not tiny else {"val": XO[2], "ev": XO[3]}; O, on8, on = head(T8, keep), T8.w("output_norm.weight"), A.w("output_norm.weight"); res = {}
+    for n_, (a, b) in {BASE: XC, NAME: XB[2:]}.items():
+        rv, re = score(val, a, T["val"], on8, O, on, pos), score(ev, b, T["ev"], on8, O, on, pos); res[n_] = {"選ぶ用": rv.tolist(), "文章ごと": re.tolist(), "日本語か": ev.ja.tolist()}; say(f"{n_}  選ぶ用のずれ {rv[:, 0].mean():.4f}  採点用 {show(re, ev.ja)}")
+    put(ROOT / "loop" / f"side-{NAME}-kl.json", json.dumps(res, ensure_ascii=False)); say(f"できました: {NAME} ({(time.time() - t0) / 60:.0f}分)")
+
+
+if __name__ == "__main__":
+    main()

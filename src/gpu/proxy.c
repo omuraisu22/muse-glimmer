@@ -178,18 +178,20 @@ static void fine_norm(int kind, void ** a, int nt, void * st) {  // 正規化の
 }
 // ---- 「分け合い」(src/part/part.c、src/gpu/fine.cu の pt_mid・pt_add)。MUSE_PART=ファイル があるときだけ。FFN の部品の一部は CPU だけが持つ (GPU の重みは、その分だけ行や列が少ない)
 //   FFN の入力を CPU に渡す (fn_in か fn_tap) → GPU は自分の部品を、CPU は残りの部品を計算 → FFN の出口の正規化で、CPU の答えを待って足す (pt_mid か pt_add)
-static int part; static size_t PRG; static unsigned long long po_d, pb_d;
+//   「あと足し」: CPU が、そのあと (GPU が次の層の注意を計算しているあいだ) に計算した分を、次の層の FFN の入力を作る直前に足す (fn_in か fn_add)。最後の2つの層の分は、次の正規化の直前に足す
+static int part, plast; static size_t PRG; static unsigned long long po_d, pb_d; static struct { int on, layer, nt; size_t h; } late;
 static DWORD WINAPI part_logger(LPVOID a) {
-    (void) a; static double z[8]; double r[8]; uint32_t w[2] = { 0, 0 };
-    for (;;) { Sleep(1000); pt_stat(r); const double n = r[0] - z[0], k = r[6] - z[6]; if (n < 2000) continue; const uint32_t a_ = hs_[0], b_ = hs_[1]; note("part: %s%d jobs", "", (int) r[0]); note(", %s%d us/job (1 word)", "", (int) ((r[7] - z[7])/(k > 0 ? k : 1))); note(", %s%d up", "", (int) ((r[4] - z[4])/n)); note(" %s%d down rows", "", (int) ((r[5] - z[5])/n)); note(", %s%d.x threads", "", (int) ((r[3] - z[3])/n)); note(", GPU waits %s%d us/job", "", (int) ((a_ - w[0])*0.128/n)); note(" in %s%d%% of jobs", "", (int) (100.0*(b_ - w[1])/n)); note("%s, timeouts at %d\n", "", (int) hs_[2]); w[0] = a_; w[1] = b_; memcpy(z, r, sizeof z); }
+    (void) a; static double z[10]; double r[10]; uint32_t w[4] = { 0, 0, 0, 0 };
+    for (;;) { Sleep(1000); pt_stat(r); const double n = r[0] - z[0], k = r[6] - z[6]; if (n < 2000) continue; const uint32_t a_ = hs_[0], b_ = hs_[1]; note("part: %s%d jobs", "", (int) r[0]); note(", %s%d us/job (1 word)", "", (int) ((r[7] - z[7])/(k > 0 ? k : 1))); note(", %s%d up", "", (int) ((r[4] - z[4])/n)); note(" %s%d down rows", "", (int) ((r[5] - z[5])/n)); note(", %s%d.x threads", "", (int) ((r[3] - z[3])/n)); note(", GPU waits %s%d us/job", "", (int) ((a_ - w[0])*0.128/n)); note(" in %s%d%% of jobs", "", (int) (100.0*(b_ - w[1])/n)); note("%s, timeouts at %d", "", (int) hs_[2]); { const uint32_t c_ = hs_[8], d_ = hs_[9]; const double m = r[8] - z[8]; if (m > 0) { note("; late %s%d us/job", "", (int) ((r[9] - z[9])/m)); note(", GPU waits %s%d us/job", "", (int) ((c_ - w[2])*0.128/m)); note(" in %s%d%%", "", (int) (100.0*(d_ - w[3])/m)); note("%s, timeouts at %d", "", (int) hs_[10]); } note("%s\n", "", 0); w[2] = c_; w[3] = d_; } w[0] = a_; w[1] = b_; memcpy(z, r, sizeof z); }
     return 0;
 }
 static void part_setup(HMODULE m, void * mod, cu_get_t get) {
     char p[1024], o[32]; const DWORD z = GetEnvironmentVariableA("MUSE_PART", p, sizeof p); if (!z || z >= sizeof p) return;
     cu_any_t alloc = (cu_any_t) GetProcAddress(m, "cuMemAlloc_v2"), host = (cu_any_t) GetProcAddress(m, "cuMemHostAlloc"), hdp = (cu_any_t) GetProcAddress(m, "cuMemHostGetDevicePointer_v2"), mset = (cu_any_t) GetProcAddress(m, "cuMemsetD32_v2");
-    int bad = !alloc || !host || !hdp || !mset || !!get(&fk[0], mod, "fn_tap") || !!get(&fk[5], mod, "fn_in") || !!get(&fk[7], mod, "pt_mid") || !!get(&fk[8], mod, "pt_add"); if (GetEnvironmentVariableA("MUSE_PART_SPLIT", o, sizeof o)) fk[5] = fk[7] = 0;
+    int bad = !alloc || !host || !hdp || !mset || !!get(&fk[0], mod, "fn_tap") || !!get(&fk[5], mod, "fn_in") || !!get(&fk[7], mod, "pt_mid") || !!get(&fk[8], mod, "pt_add") || !!get(&fk[3], mod, "fn_add"); if (GetEnvironmentVariableA("MUSE_PART_SPLIT", o, sizeof o)) fk[5] = fk[7] = 0;
     const int n = bad ? 0 : pt_open(p); if (!n) { fprintf(stderr, "MUSE_PART: %s を読めません\n", p); fflush(stderr); ExitProcess(79); }
-    void * h = 0, * u = 0; PRG = pt_layout(PT_NT).size; bad += !!alloc(&d_st, (size_t) 256) + !!host(&h, PRG * PT_RG, 2) + !!host(&u, (size_t) 4096, 2); if (!bad) bad += !!hdp(&po_d, h, 0) + !!hdp(&pb_d, u, 0) + !!mset(d_st, 0u, (size_t) 64);
+    void * h = 0, * u = 0; PRG = pt_layout(PT_NT).size; bad += !!alloc(&d_st, (size_t) 256) + !!alloc(&d_rr, (size_t) PT_NT * 4) + !!host(&h, PRG * PT_RG, 2) + !!host(&u, (size_t) 4096, 2); if (!bad) bad += !!hdp(&po_d, h, 0) + !!hdp(&pb_d, u, 0) + !!mset(d_st, 0u, (size_t) 64) + !!mset(d_rr, 0x3f800000u, (size_t) PT_NT);
+    { char r_[16]; const int m = GetEnvironmentVariableA("MUSE_PART_LATE", r_, sizeof r_) ? atoi(r_) & ~7 : PT_E; for (int l = 0; l < 64; l++) { if (PM.nr[l] > m) PM.nr[l] = m; if (PM.nc[l]) plast = l; } }  // 調べもの用: あと足しの数を減らす (大事な順に並んでいる)
     if (bad) { fprintf(stderr, "MUSE_PART: GPU のメモリが足りません\n"); fflush(stderr); ExitProcess(79); }
     memset(h, 0, PRG * PT_RG); memset(u, 0, 4096); hs_ = (volatile uint32_t *) u + FN_HS/4; if (GetEnvironmentVariableA("MUSE_PART_THREADS", o, sizeof o)) fth = atoi(o); if (GetEnvironmentVariableA("MUSE_PART_NAP", o, sizeof o)) pt_nap = atoi(o); pt_start((uint8_t *) h, (pt_bell *) u); idle_ = pt_idle; busy_ = pt_busy;
     HMODULE c = GetModuleHandleA("ggml-cpu-alderlake.dll"); void (*set)(void (*)(int), int (*)(void)) = c ? (void *) GetProcAddress(c, "muse_set_idle") : 0; if (set) set(hook, pt_busy);
@@ -198,7 +200,8 @@ static void part_setup(HMODULE m, void * mod, cu_get_t get) {
 }
 static int part_in(void ** a, int nt, void * st) {  // 1〜8語の、注意や FFN の入力の正規化 ＋ 回転と int8 化 ＋ CPU に渡す
     if (!fk[5] || *(int *) a[2] != FN_E || *(int *) a[3] != 1 || *(int *) a[4] != 1 || nt < 1 || nt > 8) return 0;
-    fn_in_t q; memset(&q, 0, sizeof q); q.x = *(unsigned long long *) a[0]; q.dst = *(unsigned long long *) a[1]; q.mul = *(unsigned long long *) a[9]; q.q = *(unsigned long long *) a[26]; q.sx = *(long long *) a[5]; q.eps = *(float *) a[8]; q.st = d_st; q.hs = pb_d + FN_HS;
+    fn_in_t q; memset(&q, 0, sizeof q); q.x = *(unsigned long long *) a[0]; q.dst = *(unsigned long long *) a[1]; q.mul = *(unsigned long long *) a[9]; q.q = *(unsigned long long *) a[26]; q.sx = *(long long *) a[5]; q.eps = *(float *) a[8]; q.st = d_st; q.hs = pb_d + FN_HS; q.limit = 3000000;
+    if (late.on && (mm_last == 'O' || late.layer >= plast - 1)) { if (late.nt != nt) { fprintf(stderr, "MUSE_PART: あと足しの語の数が合いません (%d、%d)\n", late.nt, nt); fflush(stderr); ExitProcess(79); } const pt_lay L = pt_layout(nt); late.on = 0; q.add = 2; q.host = po_d + late.h + L.out2; q.done = po_d + late.h + L.done2; q.rr = d_rr; }
     int l = -1; for (int i = 0; i < nnl; i++) if (NL[i].p == q.mul) { l = NL[i].l; break; }
     yin.x = (const float *) (uintptr_t) q.dst; yin.s = FN_E; yin.nt = nt; yin.mul = l < 0 ? q.mul : 0; cj.on = 0;
     if (l >= 0) { const pt_lay L = pt_layout(nt); cj.on = 1; cj.layer = l; cj.nt = nt; cj.h = (size_t) (l % PT_RG) * PRG; made = cj; q.tap = 1; q.hy = po_d + cj.h + L.y; q.tag = po_d + cj.h + L.tag; q.bell = pb_d; q.idy = 1.0f/PM.dy[l]; q.job = (unsigned) l | (unsigned) nt << 8; }
@@ -210,14 +213,19 @@ static void part_tap(const void * w, const void * w2, int nt, void * st) {  // F
     const pt_lay L = pt_layout(nt); cj.on = 1; cj.layer = l; cj.nt = nt; cj.h = (size_t) (l % PT_RG) * PRG; made = cj; if (yin.mul && nnl < 128) { NL[nnl].p = yin.mul; NL[nnl++].l = l; }
     const void * x = yin.x; unsigned long long hy = po_d + cj.h + L.y, ht = po_d + cj.h + L.tag; long long s = yin.s; float idy = 1.0f/PM.dy[l]; uint32_t job = (uint32_t) l | (uint32_t) nt << 8; void * p[8] = { &x, &hy, &ht, &s, &idy, &d_st, &pb_d, &job }; go_(fk[0], 26, (unsigned) nt, 256, st, p);
 }
+static void part_done(void) { late.on = PM.nr[made.layer] > 0; late.layer = made.layer; late.nt = made.nt; late.h = made.h; made.on = cj.on = 0; }  // 部品の分を足し終わった
 static int part_mid(void ** a, int nt, void * st) {  // FFN の出口の正規化と足し算のかわり
     if (!fk[7] || mm_last != 'D' || !made.on || made.nt != nt || nt > 8 || *(int *) a[2] != FN_E || *(int *) a[3] != 1 || *(int *) a[4] != 1) return 0;
     const pt_lay L = pt_layout(nt); struct { unsigned long long x, dst, mul, add, host, done, st, hs; long long sx, sa; float eps; uint32_t limit; } q = { *(unsigned long long *) a[0], *(unsigned long long *) a[1], *(unsigned long long *) a[9], *(unsigned long long *) a[17], po_d + made.h + L.out, po_d + made.h + L.done, d_st, pb_d + FN_HS, *(long long *) a[5], *(long long *) a[18], *(float *) a[8], 3000000 };
-    void * p[1] = { &q }; if (go_(fk[7], (unsigned) nt, 1, 832, st, p)) return 0; made.on = cj.on = 0; return 1;
+    void * p[1] = { &q }; if (go_(fk[7], (unsigned) nt, 1, 832, st, p)) return 0; part_done(); return 1;
 }
 static void part_norm(int kind, void ** a, int nt, void * st) {  // FFN の出口の正規化の直前 (まとめて読むとき)
+    if (kind == 1 && late.on && (mm_last == 'O' || late.layer >= plast - 1) && *(int *) a[2] == FN_E) {  // あと足し
+        if (late.nt != nt) { fprintf(stderr, "MUSE_PART: あと足しの語の数が合いません (%d、%d)\n", late.nt, nt); fflush(stderr); ExitProcess(79); }
+        const void * x = *(const void **) a[0]; const pt_lay L = pt_layout(nt); unsigned long long h = po_d + late.h + L.out2, d = po_d + late.h + L.done2, hs = pb_d + FN_HS + 64; long long s = *(long long *) a[5]; uint32_t lim = 3000000; void * p[8] = { &x, &h, &d, &d_rr, &s, &d_st, &lim, &hs }; late.on = 0; go_(fk[3], 26, (unsigned) nt, 256, st, p); return;
+    }
     if (kind != 2 || mm_last != 'D' || !made.on || *(int *) a[2] != FN_E) return; const void * x = *(const void **) a[0]; if (made.nt != nt) { fprintf(stderr, "MUSE_PART: 語の数が合いません (%d、%d)\n", made.nt, nt); fflush(stderr); ExitProcess(79); }
-    const pt_lay L = pt_layout(nt); unsigned long long h = po_d + made.h + L.out, d = po_d + made.h + L.done, hs = pb_d + FN_HS; long long s = *(long long *) a[5]; uint32_t lim = 3000000; void * p[7] = { &x, &h, &d, &s, &d_st, &hs, &lim }; go_(fk[8], 26, (unsigned) nt, 256, st, p); made.on = cj.on = 0;
+    const pt_lay L = pt_layout(nt); unsigned long long h = po_d + made.h + L.out, d = po_d + made.h + L.done, hs = pb_d + FN_HS; long long s = *(long long *) a[5]; uint32_t lim = 3000000; void * p[7] = { &x, &h, &d, &s, &d_st, &hs, &lim }; go_(fk[8], 26, (unsigned) nt, 256, st, p); part_done();
 }
 // ---- 単語選びの見渡しを GPU で行う (src/gpu/out.cu)。MUSE_GOUT=1 のときだけ。1bit の重みは、CPU 用のファイル (MUSE_OUT) のものを並べかえて使う (64MB)
 #define ON_D 4608
