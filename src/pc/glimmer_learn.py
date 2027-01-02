@@ -102,6 +102,26 @@ class Mat:
         return w.view(R, C)
 
 
+class MatN:
+    """glimmer_remake.py で作り直した重み。回転と、部品の並べかえは戻さずに使う (GPU で実際に計算するときと同じ)"""
+
+    def __init__(self, A, name):
+        from glimmer_remake import unpack2
+        self.f, self.enc, self.un = A.dir / name, A.enc, unpack2
+        q = torch.load(self.f, map_location="cpu"); self.d, self.rot, self.t, self.tr, self.n = list(q["d"]), bool(q.get("rot")), q.get("t", -1), False, self.f.stat().st_size
+
+    def read(self):
+        return torch.load(self.f, map_location="cpu")
+
+    def get(self, sd):
+        from glimmer_remake import reopen
+        q = AHEAD.pop(self, None); q = q.result() if q else self.read(); R, C = self.d[1], self.d[0]
+        w = reopen(self.enc, q, raw=True)
+        if sd is not None:
+            w = w.contiguous().view(R, C // 256, 256); w *= torch.exp(sd).to(BF)[..., None]
+        return w.view(R, C)
+
+
 class LinD(torch.autograd.Function):
     """掛け算。後ろ向きのときに、256個ごとの倍率の傾きも出す"""
 
@@ -147,6 +167,8 @@ def layer(kind, x, g, w, p, z=None, part=None):
     N = lambda n: g[n] * torch.exp(p[n]) if n in p else g[n]
 
     def M(n, y):
+        if n in g.get("rot", ()):  # 入力を 128個ずつ回転してから掛ける
+            y = ((y * g["sg"][y.shape[-1]]).view(*y.shape[:-1], -1, 128) @ g["had"]).view(y.shape)
         o = LinD.apply(y, w[n], p["d_" + n]) * torch.exp(p["s_" + n]) if "d_" + n in p else Lin0.apply(y, w[n])
         if "lb_" + n in p:  # 直し役
             k = g["l"], n
@@ -184,8 +206,13 @@ PARTS = (("att", AT, NORM[:4]), ("ffn", FF, NORM[4:]))
 def main():
     begin()
     DIR.mkdir(exist_ok=True)
-    p_ = find(BASE)
-    A, T8 = Gguf(p_), Gguf(Q8)
+    T8 = Gguf(Q8); made = (OUT / BASE).is_dir() and any((OUT / BASE).glob("blk.*"))  # glimmer_remake.py で作り直したモデルから始める
+    if made:
+        from glimmer_attr import open_
+        import glimmer_remake as re_, glimmer_lab as lab
+        A = open_(BASE, T8); p_ = A.path
+    else:
+        p_ = find(BASE); A = Gguf(p_)
     z, zt = np.load(DATA), np.load(TRAIN)
     keep = z["keep"]
     pos = np.full(1 << 18, -1, np.int64); pos[keep] = np.arange(len(keep))
@@ -195,7 +222,9 @@ def main():
     O, on, on8 = None, A.w("output_norm.weight"), T8.w("output_norm.weight")  # on8: 元のモデルのほう (学習したモデルから始めると違う)
     G_ = {l: {**norms(A, l), "l": l} for l in range(L0, LAYERS)}
     say(f"{BASE} の倍率を学習します ({L0}〜{LAYERS - 1}層、{CHUNK}本 × {ROUNDS}回)。はじめに重みを読みやすい形にします")
-    W = {(l, x): Mat(A, nm(l, x), bool(EST) and l < KEEP and x in FF) for l in range(L0, LAYERS) for x in AT + FF}
+    W = {(l, x): MatN(A, nm(l, x)) if made and nm(l, x) in A.take else Mat(A, nm(l, x), bool(EST) and l < KEEP and x in FF) for l in range(L0, LAYERS) for x in AT + FF}
+    for l in range(L0, LAYERS) if made else ():
+        G_[l].update(rot={x for x in AT + FF if getattr(W[l, x], "rot", False)}, sg=re_.SG, had=lab.HAD)
     zero = lambda *s: torch.zeros(s, device=DEV)
     sp = Sparse(SPARSE, OUT / f"est-{EST}.pt") if EST else None
 
@@ -249,13 +278,13 @@ def main():
         uni = np.unique(D.ids)
         T = D.embed(table([(T8, i) for i in uni], uni))
         X = D.embed(table([((A, pos[i]) if pos[i] >= 0 else (T8, i)) if small else (A, i) for i in uni], uni))
-        g8_ = [norms(T8, l) for l in range(LAYERS)]  # 下の read と同じファイルを同時に読むと壊れるので、先に全部読んでおく
+        g8_, ga_ = [norms(T8, l) for l in range(LAYERS)], [norms(A, l) for l in range(LAYERS)]  # 下の read と同じファイルを同時に読むと壊れるので、先に全部読んでおく
         with ThreadPoolExecutor(1) as ex:
             read = lambda l: {x: T8.raw(nm(l, x)) for x in AT + FF}
             nxt, t0 = ex.submit(read, 0), time.time()
             for l in range(LAYERS):
                 raw = nxt.result(); nxt = ex.submit(read, l + 1) if l + 1 < LAYERS else None
-                g, g8 = norms(A, l), g8_[l]
+                g, g8 = ga_[l], g8_[l]
                 for names, fn in ((AT, att), (FF, ffn)):
                     for S, get in ((T, lambda x: decode(raw.pop(x), *T8.t[nm(l, x)][:2]).to(BF)), (X, lambda x: A.w(nm(l, x)).to(BF))):
                         if S is X and l >= L0:
@@ -415,6 +444,23 @@ def main():
         np.savez(DIR / "lora.npz", **{f"{l}.{n}.{k}": v for l in P if l != "on" for n in LON for k, v in (
             ("a", P[l]["la_" + n].cpu().numpy()), ("b", (P[l]["lb_" + n] * SIZE[l, n][1] / SIZE[l, n][0] / (P[l]["la_" + n].shape[1] * LORA) ** .5).cpu().numpy()))})
         say("できました: lora.npz"); return
+    if made:  # 作り直したモデルのときは、倍率だけを掛けた新しいフォルダを作る (GGUF にするのは別の道具)
+        say("学習した倍率を掛けた重みを書き出しています"); (DIR / "meta.json").write_text(json.dumps({"base": json.loads((A.dir / "meta.json").read_text(encoding="utf-8"))["base"], "fresh": True, "norm": "norm.pt"}), encoding="utf-8")
+        save({**{nm(l, n): (G_[l][n] * torch.exp(P[l][n])).cpu() for l in range(L0, LAYERS) for n in NORM if n in P[l]}, "output_norm.weight": (on * torch.exp(P["on"]["on"])).cpu()}, DIR / "norm.pt")
+        for n_ in sorted(A.take):
+            l, x = int(n_.split(".")[1]), n_.split(".")[2]; q = torch.load(A.dir / n_, map_location="cpu")
+            if l >= L0 and "d_" + x in P[l]:
+                k = (P[l]["d_" + x] + P[l]["s_" + x][:, None]).exp().cpu().T  # 列の組 × 行
+                if "ggml" in q:
+                    R, (C, _) = len(k[0]), q["d"][:2]; by, a = TYPES[q["t"]][2], F16.get(q["t"], 0); b = q["ggml"].numpy().reshape(R, C // 256, by)
+                    v = b[:, :, a:a + 2].copy().view(np.float16); b[:, :, a:a + 2] = (v * k.T.numpy()[..., None]).astype(np.float16).view(np.uint8).reshape(R, C // 256, 2)
+                    if q["t"] in (12, 13):  # q4_K と q5_K は、倍率が2つ (d, dmin)。先頭に並んでいる
+                        v = b[:, :, 2:4].copy().view(np.float16); b[:, :, 2:4] = (v * k.T.numpy()[..., None]).astype(np.float16).view(np.uint8).reshape(R, C // 256, 2)
+                    q["ggml"] = torch.from_numpy(b.reshape(-1))
+                else:
+                    q["s"] = [(o_, s_ * k[k.shape[0] - s_.shape[0]:, k.shape[1] - s_.shape[1]:]) for o_, s_ in q["s"]]
+            save(q, DIR / n_)
+        say(f"できました: {DIR.name}"); return
     o = G / f"Muse-Glimmer-1.5-30B-TR-{NAME}.gguf"
     say("新しいモデルを書き出しています (約8GB)")
     t = Path(str(o) + ".part")

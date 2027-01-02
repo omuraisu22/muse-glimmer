@@ -17,6 +17,13 @@ def main():
     t0 = time.time()
     T8 = Gguf(Q8)
     def open_(k):
+        if (OUT / k).is_dir() and any((OUT / k).glob("blk.*")):  # 作り直した重みだけを調べる (ほかは TR_BASE と同じ)
+            import glimmer_remake as re_, glimmer_lab as lab
+            from glimmer_ora import hadamard
+            from types import SimpleNamespace as NS
+            lab.HAD = hadamard(DEV); re_.signs(); enc = re_.Enc(); m = Gguf(find(env("TR_BASE", "V141")))
+            m.take = {f.name for f in (OUT / k).glob("blk.*")}; m.other = NS(w=lambda nm: re_.reopen(enc, OUT / k / nm))
+            return m
         if k != "ORA19":
             return Gguf(find(k))
         from glimmer_ora import Ora
@@ -82,7 +89,7 @@ def main():
                 wa = {x: v.cpu() for x, v in wa.items()}
             else:
                 w = {x: v.to(DEV) for x, v in wa.items()}
-            differ = lambda m, x: M[m] is A or Path(M[m].path).is_dir() or M[m].t[nm(l, x)][1] != A.t[nm(l, x)][1] or x in FF and A.t[nm(l, x)][1] == 16
+            differ = lambda m, x: nm(l, x) in M[m].take if hasattr(M[m], "take") else M[m] is A or Path(M[m].path).is_dir() or M[m].t[nm(l, x)][1] != A.t[nm(l, x)][1] or x in FF and A.t[nm(l, x)][1] == 16
             S = {m: {x: load(M[m], nm(l, x)) for x in names if differ(m, x)} for m in M}  # 1つ目のモデルと同じ重みは調べない
             zs = sp.load(l) if names is FF and l in sp.l else None
             for m in M:

@@ -14,6 +14,10 @@ MODES = {"why": "glimmer_why",     # どこの圧縮が答えを悪くしてい�
          "write": "glimmer_write",  # 下書き係の学習に使う文章を、本体に書かせる
          "bench": "glimmer_bench",  # CPU の計算だけを再生して比べる
          "lab": "glimmer_lab",     # 新しい圧縮の検討
+         "gain": "glimmer_gain",  # 圧縮で縮んだ分を、行ごとの倍率で戻す
+         "p15": "glimmer_p15",     # 1.5bit の形式の、詰め方と GPU の計算の確かめ
+         "attr": "glimmer_attr",  # 本当のずれを、重み1枚ごとに分ける
+         "calib": "glimmer_calib",  # 圧縮の手がかりの量をくらべる
          "remake": "glimmer_remake",  # V160: 注意と一部の FFN を、元の重みから作り直す
          "awake": "glimmer_awake"}  # 充電中は、勝手にスリープしないようにする。TR_STAGE=why なら、寝た理由や充電の記録を見るだけ
 

@@ -26,8 +26,9 @@ def main():
     R = json.loads(RES.read_text(encoding="utf-8")) if RES.exists() else {}
     for k in env("TR_LIST", "IQ3").split(","):
         p, _, sparse = k.partition("+")  # +20 = 「効いている部品だけ」の計算つき、+名前 = 見積もりを作り直したもの (est-名前.pt)
-        hy = p if p.startswith("HY") else None  # V141 の一部の重みだけを Ora のものに取りかえた、計算上のモデル (loop/hybrid.json)
-        p = Path(r"D:\MuseWorkspace\ora19") if p == "ORA19" else find("V141" if hy else p)
+        hy = p if p[:2] in ("HY", "HZ", "HM") else None  # V141 の一部の重みだけを Ora のものに取りかえた、計算上のモデル (loop/hybrid.json)
+        made = OUT / p if (OUT / p).is_dir() and any((OUT / p).glob("blk.*")) else None  # glimmer_remake.py で作り直したもの
+        p = Path(r"D:\MuseWorkspace\ora19") if p == "ORA19" else find("V141" if hy or made else p)
         if k in R or p is None:
             say(f"{k}: {'測定ずみ' if k in R else 'ファイルが見つかりません'}"); continue
         t0 = time.time()
@@ -46,9 +47,34 @@ def main():
                 if max(e_.values()) > .5:
                     raise RuntimeError("読み方が合っていません")
             print(f"  単語の表: 元との誤差 {float(((r1 - r8) ** 2).sum() / (r8 ** 2).sum()):.3f}", flush=True)
+        elif made:
+            from glimmer_remake import Patched
+            A = Patched(made, T8)
         else:
             A = Gguf(p)
-        if hy:
+        if hy and hy.startswith("HM"):  # 重み1枚ごとに、どのモデルのものを使うかを loop/mix.json で決める ({"HM1": {重みの名前: "V160" や "ORA19"}})
+            import glimmer_remake as re_, glimmer_lab as lab
+            from glimmer_ora import Ora, hadamard
+            lab.HAD = hadamard(DEV); re_.signs(); enc = re_.Enc(); mp = json.loads((ROOT / "loop" / "mix.json").read_text())[hy]
+            ora = Ora(Path(r"D:\MuseWorkspace\ora19"), T8, DEV, decode) if "ORA19" in mp.values() else None
+
+            class Mix:
+                def w(self, nm):
+                    s_ = mp[nm]
+                    return ora.w(nm) if s_ == "ORA19" else T8.w(nm).to(BF) if s_ == "Q8" else re_.reopen(enc, OUT / s_ / nm)
+            A.take, A.other = set(mp), Mix()
+        elif hy and hy.startswith("HZ"):  # V141 の一部だけを、作り直した V160 のものにする。HZA=注意、HZF=FFN、HZB=注意は V160、FFN は HYB と同じ Ora
+            import glimmer_remake as re_, glimmer_lab as lab
+            from glimmer_ora import Ora, hadamard
+            lab.HAD = hadamard(DEV); re_.signs(); enc = re_.Enc(); dz = OUT / env("TR_FROM", "V160"); ora = Ora(Path(r"D:\MuseWorkspace\ora19"), T8, DEV, decode)
+            hb = set(json.loads((ROOT / "loop" / "hybrid.json").read_text())["HYB"])
+            A.take = {f.name for f in dz.glob("blk.*") if (".attn_" in f.name) == (hy != "HZF")} | ({n for n in hb if ".ffn_" in n} if hy == "HZB" else set())
+
+            class Part:
+                def w(self, nm):
+                    return ora.w(nm) if hy == "HZB" and ".ffn_" in nm else re_.reopen(enc, dz / nm)
+            A.other = Part()
+        elif hy:
             from glimmer_ora import Ora
             A.other = Ora(Path(r"D:\MuseWorkspace\ora19"), T8, DEV, decode); A.take = set(json.loads((ROOT / "loop" / "hybrid.json").read_text())[hy])
         small = A.t["token_embd.weight"][0][1] == len(keep)
