@@ -27,6 +27,7 @@ MODES = {"why": "glimmer_why",     # どこの圧縮が答えを悪くしてい�
          "late": "glimmer_late",  # あまり動かない部品を、遅れて足すときの見積もり
          "lin": "glimmer_lin",  # 圧縮で残った誤差を、入力からの直線の式で取り戻せるか調べる
          "side": "glimmer_side",  # 「あと足し」: その式を作って、CPU が持つ分に足す
+         "gate": "glimmer_gate",  # 0〜10層の、ゲートの1bit版を作り直す
          "front": "glimmer_front",  # 前のほうの層 (CPU) が、最後のずれをどれだけ作っているか調べる
          "fine": "glimmer_fine",  # 「清書」用のファイルを作る
          "same": "glimmer_same",  # 本物の llama.cpp の答えを、この道具の計算や元のモデルとくらべる

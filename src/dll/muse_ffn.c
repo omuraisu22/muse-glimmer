@@ -120,25 +120,30 @@ static const uint8_t *mf_map(const char *path, size_t *size) {
 
 // 1bit版で使う列を層ごとにしぼる。<補助ファイル名>.cols に、使う列の番号と、その列だけで見積もったときの倍率・ずれ・ばらつきが入っている
 // 形: "MUSECOL1", 層数, E, F, 0 → 層ごとに 層番号, D, int32 番号 D, float 行の倍率 F, ずれ F, ばらつき F
+// "MUSECOL2" なら、そのあとに 平均の行 E, 列の倍率 D, 1bit版 (F x D bit、もとの 1bit版と同じ並び)。符号だけでなく、誤差を打ち消し合うように選んだもの (src/pc/glimmer_gate.py)
 static int mf_cols(const char *path, float margin) {
     char name[1024];
-    snprintf(name, sizeof name, "%s.cols", path);
+    const char *other = getenv("MUSE_FFN_COLS");
+    if (other && *other) snprintf(name, sizeof name, "%s", other);
+    else snprintf(name, sizeof name, "%s.cols", path);
     FILE *f = fopen(name, "rb");
     uint32_t h[6];
-    if (!f) return 0;
+    if (!f) { if (other && *other) fprintf(stderr, "muse_ffn: %s を開けません\n", name); return 0; }
     int n = 0;
-    if (fread(h, 4, 6, f) == 6 && !memcmp(h, "MUSECOL1", 8) && (int) h[3] == S.E && (int) h[4] == S.F) for (uint32_t i = 0; i < h[2]; i++) {
+    const int ok = fread(h, 4, 6, f) == 6, v2 = ok && !memcmp(h, "MUSECOL2", 8);
+    if (ok && (v2 || !memcmp(h, "MUSECOL1", 8)) && (int) h[3] == S.E && (int) h[4] == S.F) for (uint32_t i = 0; i < h[2]; i++) {
         uint32_t m[2];
         const int F = S.F, E = S.E;
         if (fread(m, 4, 2, f) != 2 || m[0] >= MF_LAYERS || !S.l[m[0]].rows || m[1] % (8 * 64) || m[1] == 0 || (int) m[1] > E) break;
         mf_layer *l = &S.l[m[0]];
         const int D = (int) m[1];
         int32_t *idx = (int32_t *) malloc(D * 4);
-        float *q = (float *) ggml_aligned_malloc((size_t) (3 * F + D) * 4), *cr = q + 3 * F;
+        float *q = (float *) ggml_aligned_malloc((size_t) (3 * F + D + E) * 4), *cr = q + 3 * F, *mu = cr + D;
         uint8_t *B = mf_alloc((size_t) D * F / 8);
         if (!idx || !q || !B || fread(idx, 4, D, f) != (size_t) D || fread(q, 4, 3 * F, f) != (size_t) 3 * F) break;
         for (int e = 0; e < D; e++) { if (idx[e] < 0 || idx[e] >= E) { fclose(f); return n; } cr[e] = l->cr[idx[e]]; }
-        for (int b = 0; b < F / 32; b++) {
+        if (v2) { if (fread(mu, 4, E, f) != (size_t) E || fread(cr, 4, D, f) != (size_t) D || fread(B, 1, (size_t) D * F / 8, f) != (size_t) D * F / 8) break; l->mu = mu; }
+        else for (int b = 0; b < F / 32; b++) {
             const uint8_t *s = l->bits + (size_t) b * E * 4;
             uint8_t *o = B + (size_t) b * D * 4;
             for (int e = 0; e < D; e += 8, o += 32) {
@@ -157,7 +162,7 @@ static int mf_cols(const char *path, float margin) {
         n++;
     }
     fclose(f);
-    fprintf(stderr, "muse_ffn: %d層で、1bit版の列をしぼります\n", n);
+    fprintf(stderr, "muse_ffn: %d層で、1bit版の列をしぼります%s\n", n, v2 ? " (作り直したもの)" : "");
     return n;
 }
 
