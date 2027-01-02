@@ -82,18 +82,23 @@ static void flush16(int16_t * s, float S, int sum, float * acc) {
         AD(0, _mm256_castsi256_si128(a)); AD(1, _mm256_extracti128_si256(a, 1)); AD(2, _mm256_castsi256_si128(b)); AD(3, _mm256_extracti128_si256(b, 1));
     }
 }
+// ---- 先回り: GPU が gate と up を計算しているあいだ、CPU は入力 y をもう持っているので、よく選ばれる行から順に、足りない分 (y との掛け算) を計算しておく。選ばれたら、その答えを使う
+#define PP 8  // 1回に取る行の数
+static int32_t PG[FN_F], PU[FN_F]; static volatile uint32_t PF[FN_F / PP + 1];  // 答えと、計算し終わった仕事の番号
+
 #define GRP 80  // s16 があふれない数
 // まず gate と up の足りない分を計算して、出力の直しが大きい部品だけ、down の行を読んで足す
-void fn_part(int layer, const fn_ent * e, int n, const int8_t * y, const int32_t * ys, float * acc, char * used) {
+void fn_part(int layer, const fn_ent * e, int n, const int8_t * y, const int32_t * ys, float * acc, char * used, uint32_t pre) {
     const uint8_t * R = FM.ra[layer], * D = FM.rd[layer]; const float dy = FM.dy[layer], cut = FM.cut[layer]; static const uint8_t zero[1664] __attribute__((aligned(64)));
     int16_t s[FN_E] __attribute__((aligned(64))); memset(s, 0, sizeof s);
 #define RW(i) (R + (size_t) e[i].j * FN_RA)
-    for (int i = 0; i < n && i < 2; i++) fetch(RW(i), 0, FN_RA);
+#define HAVE(i) (pre && PF[e[i].j / PP] == pre)
+    for (int i = 0; i < n && i < 2; i++) if (!HAVE(i)) fetch(RW(i), 0, FN_RA);
     for (int i = 0; i < n; ) {
         const int t = e[i].t; int m = 0; float h[GRP], mx = 0; const uint8_t * r[GRP + 3]; const int8_t * yt = y + (size_t) t * FN_E; const float ysum = 1.5f * (float) ys[t];
         for (; i < n && e[i].t == t && m < GRP; i++) {
-            if (i + 2 < n) fetch(RW(i + 2), 0, FN_RA);
-            const uint8_t * p = RW(i); const float * sc = (const float *) p; int32_t g, u; dot2(p + OG, p + OU, yt, &g, &u);
+            if (i + 2 < n && !HAVE(i + 2)) fetch(RW(i + 2), 0, FN_RA);
+            const uint8_t * p = RW(i); const float * sc = (const float *) p; int32_t g, u; if (HAVE(i)) { atomic_thread_fence(memory_order_acquire); g = PG[e[i].j]; u = PU[e[i].j]; } else dot2(p + OG, p + OU, yt, &g, &u);
             const __m128 au = _mm_cvtph_ps(_mm_cvtsi32_si128((int) e[i].a | (int) e[i].u << 16)); const float a0 = _mm_cvtss_f32(au), u0 = _mm_cvtss_f32(_mm_movehdup_ps(au));
             const float a1 = a0 + sc[0]*dy*((float) g - ysum), u1 = u0 + sc[1]*dy*((float) u - ysum), d = (silu(a1)*u1 - silu(a0)*u0)*sc[2], w = fabsf(d);
             if (w > cut) { h[m] = d; mx = fmaxf(mx, w); r[m] = D + (size_t) e[i].j * FN_RD; fetch(r[m++], 0, FN_RD); }
@@ -109,11 +114,11 @@ void fn_part(int layer, const fn_ent * e, int n, const int8_t * y, const int32_t
 // 番号 n は GPU が数える (1から)。GPU の計算は録画して、そのままくり返し再生されるので (CUDA graph)、番号や場所を、計算を始めるときの CPU から渡すことはできない
 #define QN 64
 #define SL 26  // 足し合わせを分ける数 (256個ずつ)
-static struct { atomic_ullong cur, snext; char p0[48]; atomic_int got; char p1[60]; atomic_int sleft; atomic_uint who; double t0; char p2[48]; } Q[QN] __attribute__((aligned(64)));
+static struct { atomic_ullong cur, snext, pcur; char p0[40]; atomic_int got; char p1[60]; atomic_int sleft; atomic_uint who; double t0; char p2[48]; } Q[QN] __attribute__((aligned(64)));
 static atomic_uint q_out __attribute__((aligned(64)));  // 終わった数
 static uint8_t * HO; static fn_bell * BE;
 static float * ACC[FN_TH]; static char USED[FN_TH][FN_NT];
-static double ST_[5];
+static double ST_[6];
 static double now_(void) {
 #ifdef _WIN32
     static LARGE_INTEGER f; LARGE_INTEGER t; if (!f.QuadPart) QueryPerformanceFrequency(&f); QueryPerformanceCounter(&t); return 1e6*(double) t.QuadPart/(double) f.QuadPart;
@@ -121,7 +126,7 @@ static double now_(void) {
     struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec*1e6 + t.tv_nsec/1e3;
 #endif
 }
-static void ready(uint32_t n) { const int z = n % QN; atomic_store(&Q[z].got, 0); atomic_store(&Q[z].sleft, SL); atomic_store(&Q[z].who, 0); atomic_store(&Q[z].snext, (unsigned long long) n << 32); atomic_store(&Q[z].cur, (unsigned long long) n << 32); }
+static void ready(uint32_t n) { const int z = n % QN; atomic_store(&Q[z].got, 0); atomic_store(&Q[z].sleft, SL); atomic_store(&Q[z].who, 0); atomic_store(&Q[z].snext, (unsigned long long) n << 32); atomic_store(&Q[z].pcur, (unsigned long long) n << 32); atomic_store(&Q[z].cur, (unsigned long long) n << 32); }
 void fn_stat(double * r) { memcpy(r, ST_, sizeof ST_); }
 void fn_start(uint8_t * host, fn_bell * bell) { HO = host; BE = bell; ready(1); atomic_store(&q_out, 0); }
 int fn_busy(void) { const uint32_t n = atomic_load_explicit(&q_out, memory_order_relaxed) + 1; return BE && BE[n % FN_BELL].seq == n; }
@@ -137,9 +142,14 @@ void fn_idle(int ith) {
     const int z = n % QN; if (atomic_load_explicit(&Q[z].sleft, memory_order_relaxed) <= 0) return;
     atomic_thread_fence(memory_order_acquire); const uint32_t job = be->job; const int l = job & 255, nt = job >> 8; if (l >= 64 || nt < 1 || nt > FN_NT || !FM.nb[l]) return;
     const fn_lay L = fn_layout(nt); uint8_t * H = HO + (size_t) (l % FN_RG) * fn_layout(FN_NT).size; const fn_tab * tab = (const fn_tab *) (H + L.tab); const volatile uint32_t * tag = (const volatile uint32_t *) (H + L.tag); const fn_ent * list = (const fn_ent *) (H + L.list); const int8_t * y = (const int8_t *) (H + L.y); float * out = (float *) (H + L.out);
-    const int nb = FM.nb[l]; int at[FN_NB + 1]; at[0] = 0; for (int b = 0; b < nb; b++) { while (tab[b].seq != n) { if (GONE) return; _mm_pause(); } at[b + 1] = at[b] + (int) tab[b].n; }
+    const int nb = FM.nb[l]; int at[FN_NB + 1], sz, p;
     for (int i = 0; i < nt*26; i++) while (tag[i] != n) { if (GONE) return; _mm_pause(); }
-    atomic_thread_fence(memory_order_acquire); const int N = at[nb]; int mine = 0, sz, p, b = 0; int32_t ys[FN_NT];
+    atomic_thread_fence(memory_order_acquire);
+    if (nt == 1) while (tab[nb - 1].seq != n && (p = take(&Q[z].pcur, n, nb*256, PP, PP, &sz)) >= 0) {  // 先回り
+        const uint8_t * r = FM.ra[l] + (size_t) p * FN_RA; for (int k = 0; k < sz; k++, r += FN_RA) { if (k + 2 < sz) fetch(r + 2*FN_RA, 0, FN_RA); dot2(r + OG, r + OU, y, &PG[p + k], &PU[p + k]); }
+        atomic_thread_fence(memory_order_release); PF[p / PP] = n; if (GONE) return;
+    } at[0] = 0; for (int b = 0; b < nb; b++) { while (tab[b].seq != n) { if (GONE) return; _mm_pause(); } at[b + 1] = at[b] + (int) tab[b].n; }
+    atomic_thread_fence(memory_order_acquire); const int N = at[nb]; int mine = 0, b = 0; int32_t ys[FN_NT];
     while ((p = take(&Q[z].cur, n, N, 8, nt == 1 ? 64 : 1024, &sz)) >= 0) {
         if (!mine) {
             mine = 1; if (p == 0) Q[z].t0 = now_();
@@ -148,7 +158,7 @@ void fn_idle(int ith) {
             for (int t = 0; t < nt; t++) { __m256i s = _mm256_setzero_si256(); const __m256i o = _mm256_set1_epi8(1); for (int i = 0; i < FN_E; i += 32) s = _mm256_dpbusd_avx_epi32(s, o, _mm256_loadu_si256((const __m256i *) (y + (size_t) t * FN_E + i))); int32_t v[8]; _mm256_storeu_si256((__m256i *) v, s); ys[t] = v[0] + v[1] + v[2] + v[3] + v[4] + v[5] + v[6] + v[7]; }
         }
         if (p < at[b]) b = 0;
-        for (int q = p; q < p + sz; ) { while (q >= at[b + 1]) b++; const int k = (p + sz < at[b + 1] ? p + sz : at[b + 1]) - q; fn_part(l, list + tab[b].at + (q - at[b]), k, y, ys, ACC[ith], USED[ith]); q += k; }
+        for (int q = p; q < p + sz; ) { while (q >= at[b + 1]) b++; const int k = (p + sz < at[b + 1] ? p + sz : at[b + 1]) - q; fn_part(l, list + tab[b].at + (q - at[b]), k, y, ys, ACC[ith], USED[ith], nt == 1 ? n : 0); q += k; }
         atomic_fetch_add_explicit(&Q[z].got, sz, memory_order_acq_rel);
     }
     while (atomic_load_explicit(&Q[z].got, memory_order_acquire) < N) { if (GONE) return; _mm_pause(); }
@@ -156,6 +166,6 @@ void fn_idle(int ith) {
     while ((p = take(&Q[z].snext, n, SL, 1, 1, &sz)) >= 0) {
         for (int t = 0; t < nt; t++) { float * o = out + (size_t) t * FN_E + p * 256; memset(o, 0, 1024); for (int w = 0; w < FN_TH; w++) if ((who >> w & 1) && USED[w][t]) { const float * a = ACC[w] + (size_t) t * FN_E + p * 256; for (int i = 0; i < 256; i += 8) _mm256_storeu_ps(o + i, _mm256_add_ps(_mm256_loadu_ps(o + i), _mm256_loadu_ps(a + i))); } }
         if (atomic_fetch_sub_explicit(&Q[z].sleft, 1, memory_order_acq_rel) == 1) {
-            _mm_sfence(); *(volatile uint32_t *) (H + L.done) = n; ST_[0] += 1; ST_[1] += N; ST_[2] += nt; ST_[3] += N ? now_() - Q[z].t0 : 0; ST_[4] += _mm_popcnt_u32(who); ready(n + 1); atomic_store_explicit(&q_out, n, memory_order_release); }
+            _mm_sfence(); *(volatile uint32_t *) (H + L.done) = n; ST_[0] += 1; ST_[1] += N; ST_[2] += nt; ST_[3] += N ? now_() - Q[z].t0 : 0; ST_[4] += _mm_popcnt_u32(who); ST_[5] += (double) (uint32_t) atomic_load_explicit(&Q[z].pcur, memory_order_relaxed); ready(n + 1); atomic_store_explicit(&q_out, n, memory_order_release); }
     }
 }

@@ -173,7 +173,7 @@ static void out_scan(const void * x, int n, void * st) {  // 最後の正規化�
     for (int j = 0; j < n && !e; ) { const int k = n - j >= 4 ? 4 : n - j >= 2 ? 2 : 1; unsigned long long z = on_z + (size_t) 4912*j, o = on_lg + (size_t) outV*4*j; void * q[5] = { &on_B, &z, &on_rs, &o, &outV }; if (pn_) prof("fn_os", (unsigned) k, 1, st); e = cu_launch(ok_[k == 4 ? 3 : k], (unsigned) (outV + 255)/256, 1, 1, 256, 1, 1, 0, st, q, 0); j += k; }
     if (e) { note("gout launch failed %s%d\n", "", e); gout = 0; }
 }
-static void fine_log(void) { static double t; double r[5]; fn_stat(r); if (r[0] - t < 2000) return; static double z[5]; note("fine: %s%d jobs", "", (int) r[0]); note(", %s%d picked/word", "", (int) ((r[1] - z[1])/(r[2] - z[2]))); note(", %s%d us/job", "", (int) ((r[3] - z[3])/(r[0] - z[0]))); note(", %s%d.x threads\n", "", (int) ((r[4] - z[4])/(r[0] - z[0]))); memcpy(z, r, sizeof z); t = r[0]; }
+static void fine_log(void) { static double t; double r[6]; fn_stat(r); if (r[0] - t < 2000) return; static double z[6]; note("fine: %s%d jobs", "", (int) r[0]); note(", %s%d picked/word", "", (int) ((r[1] - z[1])/(r[2] - z[2]))); note(", %s%d us/job", "", (int) ((r[3] - z[3])/(r[0] - z[0]))); note(", %s%d rows ahead", "", (int) ((r[5] - z[5])/(r[0] - z[0]))); note(", %s%d.x threads\n", "", (int) ((r[4] - z[4])/(r[0] - z[0]))); memcpy(z, r, sizeof z); t = r[0]; }
 static DWORD WINAPI fine_logger(LPVOID a) { (void) a; for (;;) { Sleep(1000); fine_log(); } return 0; }
 static void setup(void) {
     char p[1024]; DWORD n = GetEnvironmentVariableA("MUSE_TR", p, sizeof p); int s = -1;

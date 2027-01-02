@@ -21,8 +21,8 @@ static inline fn_lay fn_layout(int nt) {
 typedef struct { int n, nb[64]; const uint8_t * ra[64], * rd[64]; const uint16_t * perm[64]; const float * cst[64], * freq[64]; float dy[64], tau[64], cut[64]; } fn_model;  // 層ごと。nb: 256行ずつのまとまりの数、ra・rd: 行の前半と後半、perm: 何行目か → 部品の番号 (GPU に送る)、cst: 行ごとの数2つ (GPU に送る)、freq: 選ばれる割合 (調べもの用)、cut: 直しがこれより小さい部品は、down の行を読まない
 extern fn_model FM;
 int fn_open(const char * path);                       // ファイルを読んで、メモリに固定する。返り値: 層の数 (だめなら 0)
-void fn_part(int layer, const fn_ent * e, int n, const int8_t * y, const int32_t * ys, float * acc, char * used);  // リストの n個の分を acc (語数 × E) に足す
+void fn_part(int layer, const fn_ent * e, int n, const int8_t * y, const int32_t * ys, float * acc, char * used, uint32_t pre);  // リストの n個の分を acc (語数 × E) に足す。pre: 先に計算してある行を使ってよい仕事の番号 (0 なら使わない)
 void fn_start(uint8_t * host, fn_bell * bell);        // 受け渡しの場所 (4つ分) と、知らせの場所
 void fn_idle(int ith);                                // 手のあいたスレッドが、くり返し呼ぶ
 int fn_busy(void);                                    // 終わっていない仕事があるか
-void fn_stat(double * r);                             // 終わった仕事の数、選んだ部品の合計、語数の合計、計算の時間の合計 (マイクロ秒)、手伝ったスレッドの合計
+void fn_stat(double * r);                             // 終わった仕事の数、選んだ部品の合計、語数の合計、計算の時間の合計 (マイクロ秒)、手伝ったスレッドの合計、先に計算した行の合計
