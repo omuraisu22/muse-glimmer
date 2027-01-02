@@ -25,6 +25,7 @@ LR, BS = float(env("TR_LR", "5e-4")), 4
 LORA, LON = int(env("TR_LORA", "0")), env("TR_LORA_ON", "ffn_down,attn_output").split(",")
 LMUL = float(env("TR_LORA_LR", "10"))  # 直し役の歩幅は、倍率の何倍か
 SIZE = {}  # 直し役の大きさの目安: (層, 重み) → 入力と出力の大きさ
+AVG = float(env("TR_AVG", "0"))  # 0.95 なら、倍率そのものではなく、最近の約20歩をならした平均で確かめて、書き出す (1歩に文章4本なので、1歩ごとのゆれが大きい)
 EVERY = int(env("TR_EVERY", "10"))  # 何歩ごとに、選ぶ用の文章で確かめるか
 F16 = {10: 80, 11: 108}  # 256個のまとまりの中の、倍率 (16bitの小数) の場所。ほかの形式は先頭
 nm = lambda l, x: f"blk.{l}.{x}.weight"
@@ -263,11 +264,13 @@ def main():
     home = lambda n: "cpu" if n.startswith("e_") else DEV
     P["on"] = {"on": zero(E)}
     m1, m2 = ({l: {n: torch.zeros(v.shape) for n, v in q.items()} for l, q in P.items()} for _ in range(2))  # GPUメモリを空けるため、CPU に置く
+    pa = {l: {n: v.cpu().clone() for n, v in q.items()} for l, q in P.items()} if AVG else None
     f = DIR / "state.pt"
     st = dict(round=0, step=0, adam=0, scale=1., best=None, hist=[])
     if f.exists():
         ck = torch.load(f, map_location="cpu")
         P, m1, m2, st = {l: {n: v.to(home(n)) for n, v in q.items()} for l, q in ck["P"].items()}, ck["m1"], ck["m2"], ck["st"]
+        pa = ck.get("pa") if AVG else None
         SIZE.update(st.get("size", {}))
     total = ROUNDS * (CHUNK // BS)
 
@@ -329,17 +332,26 @@ def main():
             save(P, DIR / "best.pt")
     def look():  # 選ぶ用の文章で確かめる。悪くなっていたら、一番良かったところに戻して、歩幅を小さくする
         free()
+        raw = {l: {n: v.cpu().clone() for n, v in q.items()} for l, q in P.items()} if AVG else None
+        for l in P if AVG else ():  # ならした平均で確かめる
+            for n in P[l]:
+                P[l][n].copy_(pa[l][n])
         r = float(check(val, *vs)[:, 0].mean())
         st["hist"].append(r)
         note = ""
         if r < st["best"]:
             st["best"] = r; save(P, DIR / "best.pt"); note = "  → 一番良い"
-        elif r > st["best"] * 1.01:
+        for l in P if AVG else ():
+            for n in P[l]:
+                P[l][n].copy_(raw[l][n])
+        if r > st["best"] * 1.01:
             b = torch.load(DIR / "best.pt", map_location="cpu") if (DIR / "best.pt").exists() else None
             for l in P:
                 for n in P[l]:
                     P[l][n].copy_(b[l][n]) if b else P[l][n].zero_()
                     m1[l][n].zero_(); m2[l][n].zero_()
+                    if AVG:
+                        pa[l][n].copy_(P[l][n])
             st["scale"] *= .4; st["adam"] = 0
             note = f"  → 悪くなったので、一番良かったところに戻して、歩幅を {LR * st['scale']:.1e} にします"
         say(f"  {st['step']}歩  選ぶ用のずれ {r:.4f} (はじめ {st['hist'][0]:.4f}、{100 * (r / st['hist'][0] - 1):+.1f}%){note}")
@@ -405,22 +417,27 @@ def main():
                     m1[l][n_].mul_(.9).add_(g, alpha=.1); m2[l][n_].mul_(.99).addcmul_(g, g, value=.01)
                     q = (m2[l][n_] / (1 - .99 ** ad)).sqrt()
                     v -= (lr * (LMUL if n_[:3] in ("la_", "lb_") else 1) * (m1[l][n_] / (1 - .9 ** ad)) / (q + q.mean() + 1e-20)).to(v.device)  # 答えにほとんど効かないものは、あまり動かさない
+            if AVG:
+                k_ = min(AVG, (1 + ad) / (10 + ad))
+                for l in P:
+                    for n_, v in P[l].items():
+                        pa[l][n_].lerp_(v.cpu(), 1 - k_)
             ls.append(lo)
             if len(ls) == 1 and CUDA:
                 torch.cuda.reset_peak_memory_stats()
             del g_, gx
             if c % EVERY == 0:
                 look()
-                save(dict(P=P, m1=m1, m2=m2, st=st), f)
+                save(dict(P=P, m1=m1, m2=m2, st=st, pa=pa), f)
             if i_ % 5 == 4 or i_ == 0:
                 if not EST:  # 見積もりも学習するときは記録が大きいので、EVERY 歩ごとだけ書く
-                    save(dict(P=P, m1=m1, m2=m2, st=st), f)
+                    save(dict(P=P, m1=m1, m2=m2, st=st, pa=pa), f)
                 say(f"  {r0 + 1}/{ROUNDS}回目 {i_ + 1}/{len(order)}  学習中のずれ {np.mean(ls[-5:]):.4f}  (1歩 {(time.time() - t1) / len(ls):.0f}秒、{vram()})")
         st["round"] += 1
         if st["step"] % EVERY:
             look()
         say(f"{r0 + 1}/{ROUNDS}回目おわり ({(time.time() - t0) / 60:.0f}分)")
-        save(dict(P=P, m1=m1, m2=m2, st=st), f)
+        save(dict(P=P, m1=m1, m2=m2, st=st, pa=pa), f)
         try:
             (OUT / f"{BASE}-{L0}-tr{r0}.pt").unlink()
         except OSError:
