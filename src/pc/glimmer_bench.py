@@ -262,7 +262,11 @@ def bat():
     if env("TR_NODRAFT", "") == "1":  # 下書きなしで、1語ずつの速さだけを見る
         cmd = re.sub(r"--spec-\S+ \S+|-lcd \S+", "", cmd)
     m0 = mem(); p = subprocess.Popen(cmd, env=e, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    u = "http://127.0.0.1:8080"
+    u, smi, f_ = "http://127.0.0.1:8080", None, L.LOOP / "smi.txt"
+    try:  # GPU のクロック・電力・温度・メモリを、0.5秒ごとに記録する
+        smi = subprocess.Popen(["nvidia-smi", "--query-gpu=clocks.sm,clocks.mem,power.draw,temperature.gpu,memory.used,memory.total", "--format=csv,noheader,nounits", "-lms", "500"], stdout=open(f_, "w"), stderr=subprocess.DEVNULL)
+    except OSError:
+        pass
     try:
         t = time.time()
         while True:
@@ -277,14 +281,18 @@ def bat():
                 raise RuntimeError("起動に5分より長くかかった")
             time.sleep(1)
         say(f"起動 {time.time() - t:.0f}秒、画面 {len(urllib.request.urlopen(u + '/', timeout=20).read())} バイト、メモリの空き {m0[0]:.1f} → {mem()[0]:.1f}GB (全部で {m0[1]:.1f}GB)")
-        S = [0, 0., 0, 0]
+        S, n0 = [0, 0., 0, 0], len(f_.read_text().splitlines()) if smi else 0
         for q in ("日本の四季について、やさしく説明して。", "おすすめの朝ごはんを3つ教えて。", "Write a short Python function that checks whether a string is a palindrome.", "夜空の星はなぜまたたくの？"):
             b = json.dumps({"messages": [{"role": "user", "content": q}], "max_tokens": 400, "seed": 1}).encode()
             r = json.load(urllib.request.urlopen(urllib.request.Request(u + "/v1/chat/completions", b, {"Content-Type": "application/json"}), timeout=300)); k = r["timings"]; n, ms, dn, ok = k["predicted_n"], k["predicted_ms"], k.get("draft_n", 0), k.get("draft_n_accepted", 0); S = [x + y for x, y in zip(S, (n, ms, dn, ok))]
             say(f"{k['predicted_per_second']:.2f} tok/s {n}語 (計算 {n - ok}回、1回 {ms / max(1, n - ok):.2f}ms、下書き {ok}/{dn}) [{q}] {(r['choices'][0]['message'].get('content') or '')[:100]!r}")
         say(f"  合わせて {1e3 * S[0] / S[1]:.2f} tok/s、計算1回 {S[1] / max(1, S[0] - S[3]):.2f}ms、1回に進む語 {S[0] / max(1, S[0] - S[3]):.3f}、下書き {S[3]}/{S[2]}")
         say(f"  メモリの空き {mem()[0]:.1f}GB")
+        if smi:
+            v = [[float(x) for x in r.split(",")] for r in f_.read_text().splitlines()[n0:-1] if r.count(",") == 5]; a = [sum(x) / len(v) for x in zip(*v)]; say(f"  GPU クロック {a[0]:.0f}MHz (メモリ {a[1]:.0f}MHz)、{a[2]:.0f}W、最高 {max(r[3] for r in v):.0f}度、メモリ {a[4]:.0f}/{a[5]:.0f}MB")
     finally:
+        if smi:
+            smi.kill()
         p.kill(); p.wait()
 
 
