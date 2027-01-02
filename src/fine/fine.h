@@ -16,7 +16,7 @@ typedef struct { uint32_t at, n; volatile uint32_t seq; uint32_t pad; } fn_tab; 
 typedef struct { volatile uint32_t job, seq; } fn_bell;  // GPU が仕事を始めた知らせ。job: 層 | 語数 << 8
 typedef struct { size_t done, tag, tab, list, out, y, size; int cap; } fn_lay;  // 受け渡しの場所の中の並び。done: 終わった仕事の番号、tag: y の 256個ごとの、書き終わった印 (語数 × 26)、cap: まとまり1つ・1語あたりの上限
 static inline fn_lay fn_layout(int nt) {
-    fn_lay r; const size_t m = 255; r.cap = nt <= 4 ? 256 : 112; r.done = 0; r.tag = 256; r.tab = (r.tag + (size_t) nt*26*4 + m) & ~m; r.list = (r.tab + FN_NB*sizeof(fn_tab) + m) & ~m; r.out = (r.list + (size_t) FN_NB*nt*r.cap*8 + m) & ~m; r.y = (r.out + (size_t) nt*FN_E*4 + m) & ~m; r.size = (r.y + (size_t) nt*FN_E + 4095) & ~(size_t) 4095; return r;
+    fn_lay r; const size_t m = 255; r.cap = 256; r.done = 0; r.tag = 256; r.tab = (r.tag + (size_t) nt*26*4 + m) & ~m; r.list = (r.tab + FN_NB*sizeof(fn_tab) + m) & ~m; r.out = (r.list + (size_t) FN_NB*nt*r.cap*8 + m) & ~m; r.y = (r.out + (size_t) nt*FN_E*4 + m) & ~m; r.size = (r.y + (size_t) nt*FN_E + 4095) & ~(size_t) 4095; return r;
 }
 typedef struct { int n, nb[64]; const uint8_t * ra[64], * rd[64], * re[64]; const uint16_t * perm[64], * ix[64]; const float * cst[64], * freq[64], * te[64]; float dy[64], tau[64], cut[64], cut2[64]; } fn_model;  // 層ごと。nb: 256行ずつのまとまりの数、ra・rd: 行の前半と後半、perm: 何行目か → 部品の番号 (GPU に送る)、cst: 行ごとの数2つ (GPU に送る)、freq: 選ばれる割合 (調べもの用)、cut: 直しがこれより小さい部品は、down の行を読まない
 // re: GPU の down の重みに足りない分 (元の重み − GPU の重み) の 2bit の行。いつも大きく動く部品の分だけ。ix: 行 → re の何行目か (0xffff なら、ない)、te: その倍率、cut2: 部品の答え × te がこれより小さければ読まない
