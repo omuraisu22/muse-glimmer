@@ -103,8 +103,8 @@ typedef int (__stdcall *cu_any_t)();
 static int go_(void * k, unsigned gx, unsigned gy, unsigned bx, void * st, void ** p) { if (pn_) { static const char * nm[4] = { "fn_tap", "fn_pick", "fn_rms", "fn_add" }; for (int i = 0; i < 4; i++) if (fk[i] == k) prof(nm[i], gx, gy, st); } const int e = cu_launch(k, gx, gy, 1, bx, 1, 1, 0, st, p, 0); if (e) { note("fine launch failed %s%d\n", "", e); fine = 0; } return e; }
 // CPU の手伝い。ふだんは、ggml のスレッドが、次の仕事を待つあいだに計算する (muse_set_idle)。質問をまとめて読むときは、ggml のスレッドは寝ているので、自分のスレッドを起こす
 #define NHELP 12
-static volatile LONG hook_n[16 * 16], hon; static HANDLE hev; static DWORD WINAPI fine_logger(LPVOID a);
-static void hook(int ith) { if (ith >= 0 && ith < 16) hook_n[ith * 16]++; fn_idle(ith); }
+static int fth = 64; static volatile LONG hook_n[16 * 16], hon; static HANDLE hev; static DWORD WINAPI fine_logger(LPVOID a);
+static void hook(int ith) { if (ith >= 0 && ith < 16) hook_n[ith * 16]++; if (ith < fth) fn_idle(ith); }
 static void awake_(void) { struct { ULONG v, c, s; } q = { 1, 1, 0 }; BOOL (WINAPI * f)(HANDLE, int, void *, DWORD) = (void *) GetProcAddress(GetModuleHandleA("kernel32.dll"), "SetThreadInformation"); if (f) f(GetCurrentThread(), 3, &q, sizeof q); }  // このスレッドの省電力をやめる (そのままだと、6倍くらい遅い)
 static DWORD WINAPI helper(LPVOID a) { awake_(); const int i = 16 + (int) (intptr_t) a; for (;;) { WaitForSingleObject(hev, INFINITE); while (hon) { for (int k = 0; k < 64; k++) { fn_idle(i); _mm_pause(); } } } return 0; }
 static DWORD WINAPI guard(LPVOID a) {
@@ -123,7 +123,7 @@ static void fine_setup(HMODULE m, void * mod, cu_get_t get) {
     for (int l = 0; l < 64; l++) if (FM.nb[l]) { const size_t nr = (size_t) FM.nb[l]*256; flast = l; bad += !!alloc(&d_cst[l], nr * 8) + !!alloc(&d_perm[l], nr * 2); if (!bad) bad += !!up(d_cst[l], FM.cst[l], nr * 8) + !!up(d_perm[l], FM.perm[l], nr * 2); }
     void * h = 0, * u = 0; RG = fn_layout(FN_NT).size; bad += !!alloc(&d_side, (size_t) 2 * FN_F * 4) + !!alloc(&d_rr, (size_t) FN_RG * FN_NT * 4) + !!alloc(&d_st, (size_t) 256) + !!host(&h, RG * FN_RG, 2) + !!host(&u, (size_t) 4096, 2); if (!bad) bad += !!hdp(&ho_d, h, 0) + !!hdp(&be_d, u, 0) + !!mset(d_st, 0u, (size_t) 64);
     if (bad) { fprintf(stderr, "MUSE_FINE: GPU のメモリが足りません\n"); fflush(stderr); ExitProcess(79); }
-    hs_ = (volatile uint32_t *) u + 512; if (GetEnvironmentVariableA("MUSE_FINE_NOW", o, sizeof o)) fnow = atoi(o); memset(h, 0, RG * FN_RG); memset(u, 0, 4096); fn_start((uint8_t *) h, (fn_bell *) u); if (GetEnvironmentVariableA("MUSE_FINE_GAIN", o, sizeof o)) gain = (float) atof(o); if (GetEnvironmentVariableA("MUSE_FINE_LONG", o, sizeof o)) glong = (float) atof(o);
+    hs_ = (volatile uint32_t *) u + 512; if (GetEnvironmentVariableA("MUSE_FINE_NOW", o, sizeof o)) fnow = atoi(o); if (GetEnvironmentVariableA("MUSE_FINE_AHEAD", o, sizeof o)) fn_ahead = atoi(o); if (GetEnvironmentVariableA("MUSE_FINE_THREADS", o, sizeof o)) fth = atoi(o); memset(h, 0, RG * FN_RG); memset(u, 0, 4096); fn_start((uint8_t *) h, (fn_bell *) u); if (GetEnvironmentVariableA("MUSE_FINE_GAIN", o, sizeof o)) gain = (float) atof(o); if (GetEnvironmentVariableA("MUSE_FINE_LONG", o, sizeof o)) glong = (float) atof(o);
     HMODULE c = GetModuleHandleA("ggml-cpu-alderlake.dll"); void (*set)(void (*)(int), int (*)(void)) = c ? (void *) GetProcAddress(c, "muse_set_idle") : 0; if (set) set(hook, fn_busy);
     hev = CreateEventA(0, TRUE, FALSE, 0); for (int i = 0; i < NHELP; i++) CreateThread(0, 0, helper, (LPVOID) (intptr_t) i, 0, 0); HANDLE g = CreateThread(0, 0, guard, 0, 0, 0); if (g) SetThreadPriority(g, THREAD_PRIORITY_HIGHEST);
     CreateThread(0, 0, fine_logger, 0, 0, 0);

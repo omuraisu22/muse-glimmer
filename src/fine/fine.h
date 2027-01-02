@@ -24,6 +24,7 @@ extern fn_model FM;
 int fn_open(const char * path);                       // ファイルを読んで、メモリに固定する。返り値: 層の数 (だめなら 0)
 void fn_part(int layer, const fn_ent * e, int n, const int8_t * y, const int32_t * ys, float * acc, char * used, uint32_t pre);  // リストの n個の分を acc (語数 × E) に足す。pre: 先に計算してある行を使ってよい仕事の番号 (0 なら使わない)
 void fn_start(uint8_t * host, fn_bell * bell);        // 受け渡しの場所 (4つ分) と、知らせの場所
+extern int fn_ahead;                                  // 先回りして計算しておく行の数の上限 (0 なら、先回りしない)
 void fn_idle(int ith);                                // 手のあいたスレッドが、くり返し呼ぶ
 int fn_busy(void);                                    // 終わっていない仕事があるか
 void fn_stat(double * r);                             // 終わった仕事の数、選んだ部品の合計、語数の合計、計算の時間の合計 (マイクロ秒)、手伝ったスレッドの合計、先に計算した行の合計

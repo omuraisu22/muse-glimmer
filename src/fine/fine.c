@@ -86,6 +86,7 @@ static void flush16(int16_t * s, float S, int sum, float * acc) {
 // ---- 先回り: GPU が gate と up を計算しているあいだ、CPU は入力 y をもう持っているので、よく選ばれる行から順に、足りない分 (y との掛け算) を計算しておく。選ばれたら、その答えを使う
 //   何語かまとめて計算するときは、1本の行を読んだら、全部の語の分をいっしょに計算する (時間のほとんどは、行をメモリから読む時間なので、語がふえてもあまり変わらない)
 #define PP 8  // 1回に取る行の数
+int fn_ahead = 1 << 30;
 #define PT 8  // 先回りする語の数の上限
 static int32_t PG[4][PT][FN_F], PU[4][PT][FN_F]; static volatile uint32_t PF[4][FN_F / PP + 1];  // 答えと、計算し終わった仕事の番号。場所は仕事の番号 % 4 で分ける (長く止まっていたスレッドが、あとの仕事の答えを上書きしないように)
 
@@ -150,7 +151,7 @@ void fn_idle(int ith) {
     const int nb = FM.nb[l]; int at[FN_NB + 1], sz, p;
     for (int i = 0; i < nt*26; i++) while (tag[i] != n) { if (GONE) return; _mm_pause(); }
     atomic_thread_fence(memory_order_acquire);
-    if (nt <= PT) while (tab[nb - 1].seq != n && (p = take(&Q[z].pcur, n, nb*256, PP, PP, &sz)) >= 0) {  // 先回り
+    if (nt <= PT) while (tab[nb - 1].seq != n && (p = take(&Q[z].pcur, n, nb*256 < fn_ahead ? nb*256 : fn_ahead & ~(PP - 1), PP, PP, &sz)) >= 0) {  // 先回り
         const uint8_t * r = FM.ra[l] + (size_t) p * FN_RA; for (int k = 0; k < sz; k++, r += FN_RA) { if (k + 2 < sz) fetch(r + 2*FN_RA, 0, FN_RA); for (int t = 0; t < nt; t++) dot2(r + OG, r + OU, y + (size_t) t * FN_E, &PG[n & 3][t][p + k], &PU[n & 3][t][p + k]); }
         atomic_thread_fence(memory_order_release); PF[n & 3][p / PP] = n; if (GONE) return;
     } at[0] = 0; for (int b = 0; b < nb; b++) { while (tab[b].seq != n) { if (GONE) return; _mm_pause(); } at[b + 1] = at[b] + (int) tab[b].n; }
