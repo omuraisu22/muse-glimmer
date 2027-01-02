@@ -5,4 +5,5 @@
 #include "kernels.cu"
 #include "rot.cu"
 #include "fine.cu"
+#include "kv.cu"
 #include "out.cu"

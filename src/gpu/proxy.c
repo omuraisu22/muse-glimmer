@@ -71,8 +71,11 @@ static const char * name_of(const void * f) { for (int i = 0; i < nt_; i++) if (
 static int is_norm(const char * n) { return !strncmp(n, "_Z12rms_norm_f32IfLi1024ELi4ELb1ELb1ELb0E", 41) ? 1 : !strncmp(n, "_Z12rms_norm_f32IfLi1024ELi4ELb1ELb1ELb1E", 41) ? 2 : 0; }
 static int is_glu(const char * n) { return !strncmp(n, "_Z21unary_gated_op_kernel", 25); }
 static int is_plain(const char * n) { return !strncmp(n, "_Z9mul_mat_qIL9ggml_type10E", 27) || !strncmp(n, "_Z9mul_mat_qIL9ggml_type11E", 27); }  // q2_K と q3_K: CPU の層の FFN だけが使う型
+static int is_kv(const char * n) { return !strncmp(n, "_Z13mul_mat_vec_qIL9ggml_type12E", 32) || !strncmp(n, "_Z13mul_mat_vec_qIL9ggml_type13E", 32); }  // k (Q4_K) と v (Q5_K) の、1〜2語の計算
+static void * fkv[2];  // src/gpu/kv.cu
 static int wanted(const char * n) {
     if (is_plain(n) || is_norm(n) || is_glu(n)) return 1;
+    if (is_kv(n)) return 1;
     if (!strncmp(n, "_Z13mul_mat_vec_qIL9ggml_type1", 30) || !strncmp(n, "_Z17mul_mat_vec_q_moeIL9ggml_type1", 34)) { const char t = strstr(n, "ggml_type1")[10]; return (t == '6' || t == '8' || t == '9') && strstr(n, "ggml_type1")[11] == 'E'; }
     if (!strncmp(n, "_Z9mul_mat_qIL9ggml_type1", 25)) return (n[25] == '6' || n[25] == '8' || n[25] == '9') && n[26] == 'E';
     return !strncmp(n, "_Z24dequantize_block_iq2_xxsI", 29) || quant_kind(n);
@@ -210,7 +213,7 @@ static void setup(void) {
                     int miss = 0; static const char * fn[3] = { "f15", "f20", "f30" };
                     for (int t = 0; t < 3; t++) { for (int i = 1; i <= 8; i++) { sprintf(q, "%s_mv%d", fn[t], i); miss += !!get(&F[t].mv[i], mod, q); }
                         sprintf(q, "%s_mv1g", fn[t]); miss += !!get(&F[t].g, mod, q); sprintf(q, "%s_mv1w", fn[t]); miss += !!get(&F[t].w, mod, q); sprintf(q, "%s_mv1s", fn[t]); miss += !!get(&F[t].s, mod, q); }
-                    miss += !!get(&rot[0], mod, "rot_q8") + !!get(&rot[1], mod, "rot_m1") + !!get(&rot[2], mod, "rot_m2") + !!get(&rot[3], mod, "rot_few1") + !!get(&rot[4], mod, "rot_few2"); all = 1; if (!miss) { fine_setup(m, mod, get); out_setup(m, mod, get); }
+                    miss += !!get(&rot[0], mod, "rot_q8") + !!get(&rot[1], mod, "rot_m1") + !!get(&rot[2], mod, "rot_m2") + !!get(&rot[3], mod, "rot_few1") + !!get(&rot[4], mod, "rot_few2"); all = 1; if (!GetEnvironmentVariableA("MUSE_KV_OLD", o, 2) && (get(&fkv[0], mod, "kv_q4") || get(&fkv[1], mod, "kv_q5"))) fkv[0] = fkv[1] = 0; if (!miss) { fine_setup(m, mod, get); out_setup(m, mod, get); }
                     note("all %s%d\n", "missing ", miss); if (miss) s = -2;
                 } else if (!GetEnvironmentVariableA("MUSE_TR_SLOW", o, 2)) { for (int i = 1; i <= 8; i++) { sprintf(q, "tr3_mv%d", i); if (get(&fast[i], mod, q)) fast[i] = 0; } if (get(&fastg, mod, "tr3_mv1g")) fastg = 0; note("fast %s%d\n", "", !!fast[1] + !!fast[8] + !!fastg); }
             } else s = -2;
@@ -269,6 +272,12 @@ __declspec(dllexport) int cudaLaunchKernel(const void * f, dim3 g, dim3 b, void 
                 if (n == FN_E) { yin.x = *(const float **) a[0]; yin.s = *(long long *) a[3]; yin.nt = (int) g.y; yin.mul = 0; }
                 e = cu_launch(rot[0], g.x, g.y, 1, 256, 1, 1, 0, stream, a, 0); if (!K[i].n++) note("first rotation %s%d\n", "", (int) n);
             }
+            if (e) { note("launch failed %s: %d\n", K[i].name, e); return 999; }
+            return 0;
+        }
+        if (K[i].type == 12 || K[i].type == 13) {
+            void * k = fkv[K[i].type - 12]; if (!all || !k || K[i].mmq || !K[i].nc || K[i].nc > 2 || K[i].fused || g.y != 1 || g.z != 1 || *(void **) a[2] || *(int *) a[5] || *(int *) a[6] != 6656 || *(int *) a[7] != 256) break;
+            void * p[6] = { a[0], a[1], a[4], a[9], a[10], a[11] }; const int e = cu_launch(k, 16, (unsigned) K[i].nc, 1, 832, 1, 1, 0, stream, p, 0); if (!K[i].n++) note("first kv %s%d\n", "", K[i].type*10 + K[i].nc);
             if (e) { note("launch failed %s: %d\n", K[i].name, e); return 999; }
             return 0;
         }
