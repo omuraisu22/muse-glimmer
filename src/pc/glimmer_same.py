@@ -1,17 +1,21 @@
 #!/usr/bin/env python3
 """本物の llama.cpp (GPU と CPU の自作の計算) の答えが、この道具 (PyTorch) の計算と合っているか、元のモデルからどれだけずれているかを確かめる。
 文章は、Glimmer 自身が書いた答え 16本 (loop/kld-text.bin、答え 5,018語)。本物のほうは glimmer_bench.py の TR_STAGE=real で、1語ずつ読ませて上位64個の確率を記録しておく (loop/kld-<名前>.bin)。
-TR_LIST=V170,V141+e7: PyTorch で計算するモデル (元のモデル Q8 は、はじめに1回だけ)。TR_REAL=V170,V141: くらべる記録。結果は loop/same-result.json"""
+TR_LIST=V170,V141+e7: PyTorch で計算するモデル (元のモデル Q8 は、はじめに1回だけ)。TR_REAL=V170,V141: くらべる記録。結果は loop/same-result.json。
+TR_TEXT=kld-short.bin: 使う文章のファイル。PyTorch の計算のほうも、同じ形 (上位64個の番号と確率) で loop/same-<モデル>-<文章>.bin に書く"""
 from concurrent.futures import ThreadPoolExecutor
 from glimmer_core import *
 from glimmer_attr import open_
 from glimmer_eval import load
 
-RES = ROOT / "loop" / "same-result.json"
+RES, TEXT = ROOT / "loop" / "same-result.json", env("TR_TEXT", "kld-text.bin")
+if Path(TEXT).name != TEXT or not TEXT.startswith("kld-"):
+    raise ValueError("使えない名前")
+TN = "" if TEXT == "kld-text.bin" else "-" + Path(TEXT).stem[4:]
 
 
 def text(keep):  # [本数] ([語数][答えの始まり] 番号…)。番号は、単語をへらしたあとの番号
-    a, p, o = np.fromfile(ROOT / "loop" / "kld-text.bin", np.int32), 1, []
+    a, p, o = np.fromfile(ROOT / "loop" / TEXT, np.int32), 1, []
     for _ in range(a[0]):
         n, s = int(a[p]), int(a[p + 1]); o.append((keep[a[p + 2:p + 2 + n]], s, n)); p += 2 + n
     L = max(n for *_, n in o); ids = np.zeros((len(o), L), np.int32)
@@ -26,10 +30,10 @@ def main():
     at = {int(i): (k, j) for k, (I, _) in enumerate(D.b) for j, i in enumerate(I)}; real = {x: np.fromfile(ROOT / "loop" / f"kld-{x}.bin", np.float32).reshape(-1, 64, 2) for x in env("TR_REAL", "").split(",") if x}
     N = int((D.n - 1 - D.p).sum()); assert all(len(v) == N for v in real.values()), (N, [len(v) for v in real.values()])
     for name in [x for x in env("TR_LIST", "Q8").split(",") if x]:
-        todo = [x for x in real if f"{name}|{x}" not in J]
-        if not todo and real:
+        todo = [x for x in real if f"{name}{TN}|{x}" not in J]; fo = ROOT / "loop" / f"same-{name}{TN}.bin"
+        if not todo and fo.exists():
             continue
-        f = OUT / f"same-{name}.pt"  # 最後の層を出たところの値 (元のモデルのぶんは、次から使い回す)
+        f = OUT / f"same-{name}{TN}.pt"  # 最後の層を出たところの値 (元のモデルのぶんは、次から使い回す)
         if name == "Q8" and f.exists():
             X, on = torch.load(f); on = on.to(DEV)
         else:
@@ -48,19 +52,19 @@ def main():
             on = A.w("output_norm.weight")
             if name == "Q8":
                 save((X, on.cpu()), f)
-        O, c, r = head(T8, keep), 0, {x: [] for x in todo}
+        O, c, r, out = head(T8, keep), 0, {x: [] for x in todo}, []
         for d in range(len(D.n)):
             k, j = at[d]; a, n = int(D.p[d]), int(D.n[d])
             for s in range(a, n - 1, 256):
-                e = min(n - 1, s + 256); q = logp(lin(rms(X[k][j, s:e].to(DEV)) * on, O))
+                e = min(n - 1, s + 256); q = logp(lin(rms(X[k][j, s:e].to(DEV)) * on, O)); z = q.topk(64, 1); out.append(torch.stack((z[1].float(), z[0].exp()), 2).cpu().numpy().astype(np.float32))
                 for x in todo:
                     v = torch.from_numpy(real[x][c:c + e - s].copy()).to(DEV); i, pr = v[..., 0].long(), v[..., 1].clamp_min(1e-9); lp = q.gather(1, i); p = lp.exp()
                     ra, rb = (1 - p.sum(1)).clamp_min(1e-7), (1 - pr.sum(1)).clamp_min(1e-7)
                     r[x] += torch.stack(((p * (lp - pr.log())).sum(1) + ra * (ra / rb).log(), (q.argmax(1) == i[:, 0]).float()), 1).tolist()
                 c += e - s
-        del O; free()
+        del O; free(); np.concatenate(out).tofile(fo)
         for x in todo:
-            v = np.array(r[x]); J[f"{name}|{x}"] = dict(ずれ=float(v[:, 0].mean()), 中央=float(np.median(v[:, 0])), 一致=float(100 * v[:, 1].mean())); say(f"{name:<9} と 本物の {x:<12} ずれ {v[:, 0].mean():.4f} (中央 {np.median(v[:, 0]):.4f})、1位が同じ {100 * v[:, 1].mean():.2f}%  {len(v)}語")
+            v = np.array(r[x]); J[f"{name}{TN}|{x}"] = dict(ずれ=float(v[:, 0].mean()), 中央=float(np.median(v[:, 0])), 一致=float(100 * v[:, 1].mean())); say(f"{name:<9} と 本物の {x:<12} ずれ {v[:, 0].mean():.4f} (中央 {np.median(v[:, 0]):.4f})、1位が同じ {100 * v[:, 1].mean():.2f}%  {len(v)}語")
         put(RES, json.dumps(J, ensure_ascii=False, indent=1))
 
 

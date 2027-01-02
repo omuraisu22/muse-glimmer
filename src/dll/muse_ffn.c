@@ -1,6 +1,9 @@
 #include "muse_ffn.h"
 #ifdef GGML_USE_OPENMP
 #include <omp.h>
+#else  // OpenMP なしで作る版 (「清書」つき。手のあいたスレッドを使い回すため)
+static inline int omp_get_num_threads(void) { return 1; }
+static inline int omp_get_thread_num(void) { return 0; }
 #endif
 #include "ggml-impl.h"
 #include "ggml-cpu.h"
@@ -830,6 +833,141 @@ int muse_out_try(const struct ggml_tensor *d, const struct ggml_compute_params *
     }
     return 1;
 }
+// ---- 1つの層の FFN を GPU と CPU に分けて、同時に計算する (MUSE_HYB にファイル名)。
+// GPU が受け持つ部品はふつうに計算し、ここでは残りの部品を「効いている分だけ計算＋残りは見積もり」で計算する。呼ぶのは src/gpu/proxy.c (GPU に計算を頼んだあと)
+// ファイルの形: 見出し 4096バイト (magic, 層数, E, 0, 0, 層ごとに 番号・GPU の部品の数・CPU の部品の数 F・見渡しの列 D・8bit の行 K・4bit の行 R・場所) → 層ごとに
+//   float: xin E, out E, con E, pin E, mc E, mu E, cr D, tu F, td F, gt F, tau F, ts F, mean F, 8bit の Mの倍率 K, Pの倍率 K, 4bit の Mの倍率 R, Pの倍率 R、int32: 使う列の番号 D
+//   64の倍数から: int8 M (K x E), P (K x E), 4bit M (R x E/2), P (R x E/2)。4096の倍数から: 1bit版 (F x D bit)、正確なゲート (F行、q2_K)、(up行, down行) x F
+typedef struct { uint32_t il, Fg, F, D, K, R; uint64_t off; } hy_ent;
+typedef struct { const float *xin, *out, *con, *pin, *mc, *mu, *cr, *tu, *td, *gt, *tau, *ts, *mean, *ms, *ps, *ms4, *ps4; const int32_t *idx; const int8_t *M, *P; const uint8_t *M4, *P4, *bits, *gate, *rows; int Fg, F, D, K, R; } hy_layer;
+static struct {
+    int E, n; hy_layer l[MF_LAYERS];
+    float *y, *z, *sk, *xs, *xs2, off[MF_NT], off2[MF_NT], base[MF_NT], corr[MF_THREADS][MF_NT], part[MF_THREADS][3]; int8_t *xq, *xq2, *lut; char *q8k; size_t qs, gs;
+    atomic_int chunk; int64_t us, n1, kept, cand;
+} H;
+
+// 読み込む。返り値: 層の数 (だめなら 0)
+int muse_hyb_init(const char *path) {
+    if (H.n) return H.n;
+    size_t size = 0; const uint8_t *b = mf_map(path, &size); const uint32_t *h = (const uint32_t *) b;
+    if (!b || size < 4096 || memcmp(b, "MUSEHYB1", 8) || h[2] > MF_LAYERS || h[3] % 512) { fprintf(stderr, "muse_hyb: %s を読めません\n", path); return 0; }
+    const size_t E = h[3]; const hy_ent *e = (const hy_ent *) (b + 24); H.E = (int) E; H.gs = ggml_row_size(GGML_TYPE_Q2_K, E); int mD = 0;
+    for (uint32_t i = 0; i < h[2]; i++) {
+        const size_t F = e[i].F, D = e[i].D, K = e[i].K, R = e[i].R; hy_layer *l = &H.l[e[i].il]; const float *f = (const float *) (b + e[i].off);
+        if (e[i].il >= MF_LAYERS || F % MF_CHUNK || D % (8 * SK_CH) || D > E || R % MF_GROUP) return 0;
+        l->Fg = (int) e[i].Fg; l->F = (int) F; l->D = (int) D; l->K = (int) K; l->R = (int) R; mD = MAX(mD, (int) D);
+#define HY(x, n) l->x = f; f += n
+        HY(xin, E); HY(out, E); HY(con, E); HY(pin, E); HY(mc, E); HY(mu, E); HY(cr, D); HY(tu, F); HY(td, F); HY(gt, F); HY(tau, F); HY(ts, F); HY(mean, F); HY(ms, K); HY(ps, K); HY(ms4, R); HY(ps4, R);
+#undef HY
+        l->idx = (const int32_t *) f; f += D;
+        size_t at = ((size_t) ((const uint8_t *) f - b) + 63) / 64 * 64;
+        l->M = (const int8_t *) (b + at); at += K * E; l->P = (const int8_t *) (b + at); at += K * E; l->M4 = b + at; at += R * E / 2; l->P4 = b + at; at += R * E / 2;
+        at = (at + 4095) / 4096 * 4096; l->bits = b + at; at += F * D / 8; l->gate = b + at; at += F * H.gs; l->rows = b + at; at += F * E;
+        if (at > size) { fprintf(stderr, "muse_hyb: %s が途中で切れています\n", path); return 0; }
+    }
+    H.y = (float *) ggml_aligned_malloc((size_t) MF_THREADS * MF_NT * (E + 32) * 4); H.z = (float *) ggml_aligned_malloc((size_t) MF_THREADS * MF_NT * (E + 32) * 4);
+    H.xq = (int8_t *) ggml_aligned_malloc(MF_NT * E); H.xq2 = (int8_t *) ggml_aligned_malloc(MF_NT * E); H.lut = (int8_t *) ggml_aligned_malloc((size_t) MF_NT * mD * 4 + 64);
+    H.sk = (float *) ggml_aligned_malloc(MF_NT * (E / 512) * 4 + 64); H.xs = (float *) ggml_aligned_malloc(MF_NT * (E / 256) * 4 + 64); H.xs2 = (float *) ggml_aligned_malloc(MF_NT * (E / 256) * 4 + 64);
+    H.qs = ggml_row_size(GGML_TYPE_Q8_K, E); H.q8k = (char *) ggml_aligned_malloc(MF_NT * H.qs);
+    volatile uint8_t sink = 0; for (size_t i = 0; i < size; i += 4096) sink ^= b[i];
+    mf_pf(); H.n = (int) h[2]; fprintf(stderr, "muse_hyb: %d層の FFN を、GPU と CPU で分けて同時に計算します\n", H.n); return H.n;
+}
+int muse_hyb_split(int il) { return il >= 0 && il < MF_LAYERS && H.l[il].rows ? H.l[il].Fg : -1; }  // GPU が受け持つ部品の数
+
+static void hy_work(const hy_layer *l, const float *x, int nt, float *out, int ith, int nth) {
+    const int E = H.E, F = l->F, D = l->D, C = D / (8 * SK_CH), nb = E / 256;
+    float *Y = H.y + (size_t) ith * MF_NT * (E + 32), *Z = H.z + (size_t) ith * MF_NT * (E + 32);
+#define HX(t) (x + (size_t) (t) * E)
+    for (int t = 0; t < nt; t++) memset(Y + (size_t) t * (E + 32), 0, E * 4);
+    if (nt == 1) {
+        const int b0 = nb * ith / nth, b1 = nb * (ith + 1) / nth;
+        H.part[ith][0] = mf_quant(x, l->xin, H.xq, H.xs, b0, b1); H.part[ith][2] = l->R ? mf_quant(x, l->pin, H.xq2, H.xs2, b0, b1) : 0; H.part[ith][1] = sk_base(x, l->mu, b0 * 256, b1 * 256);
+        if (b1 > b0) quantize_row_q8_K(x + b0 * 256, H.q8k + b0 * (H.qs / nb), (b1 - b0) * 256);
+        sk_table(x, l->idx, l->cr, C * ith / nth, C * (ith + 1) / nth, H.lut, H.sk);
+        #pragma omp barrier
+        if (ith == 0) { float o = 0, m = 0, o2 = 0; for (int k = 0; k < nth; k++) { o += H.part[k][0]; m += H.part[k][1]; o2 += H.part[k][2]; } H.off[0] = o; H.base[0] = m; H.off2[0] = o2; }
+        #pragma omp barrier
+    } else {
+        for (int t; (t = atomic_fetch_add_explicit(&H.chunk, 1, memory_order_relaxed)) < nt; ) {
+            H.off[t] = mf_quant(HX(t), l->xin, H.xq + (size_t) t * E, H.xs + t * nb, 0, nb); if (l->R) H.off2[t] = mf_quant(HX(t), l->pin, H.xq2 + (size_t) t * E, H.xs2 + t * nb, 0, nb);
+            quantize_row_q8_K(HX(t), H.q8k + t * H.qs, E); H.base[t] = sk_base(HX(t), l->mu, 0, E); sk_table(HX(t), l->idx, l->cr, 0, C, H.lut + (size_t) t * D * 4, H.sk + t * C);
+        }
+        #pragma omp barrier
+        if (ith == 0) atomic_store_explicit(&H.chunk, 0, memory_order_relaxed);
+        #pragma omp barrier
+    }
+    // 計算しない部品の見積もり
+    { const int g0 = l->R / MF_GROUP * ith / nth, g1 = l->R / MF_GROUP * (ith + 1) / nth;
+        if (g0 < g1) {
+            float corr[MF_NT] = { 0 }; for (int t = 0; t < nt; t++) memset(Z + (size_t) t * (E + 32), 0, E * 4);
+            for (int g = g0 * MF_GROUP; g < g1 * MF_GROUP; g += MF_GROUP) for (int t = 0; t < nt; t++) {
+                float c[MF_GROUP]; const uint8_t *r[MF_GROUP];
+                for (int i = 0; i < MF_GROUP; i++) { c[i] = mf_dot(l->P4 + (size_t) (g + i) * (E / 2), E, H.xq2 + (size_t) t * E, H.xs2 + t * nb, H.off2[t]) * l->ps4[g + i] * l->ms4[g + i]; r[i] = l->M4 + (size_t) (g + i) * (E / 2); }
+                mf_add(r, c, MF_GROUP, E, Z + (size_t) t * (E + 32), &corr[t]);
+            }
+            for (int t = 0; t < nt; t++) { float *y = Y + (size_t) t * (E + 32); const float *z = Z + (size_t) t * (E + 32); const __m256 q = _mm256_set1_ps(corr[t]);
+                for (int e = 0; e < E; e += 8) _mm256_store_ps(y + e, _mm256_fmadd_ps(_mm256_sub_ps(_mm256_load_ps(z + e), q), _mm256_loadu_ps(l->mc + e), _mm256_load_ps(y + e))); }
+        } }
+    { mf_layer q = { 0 }; q.P = l->P; q.M = l->M; q.ps = l->ps; q.ms = l->ms; for (int j = l->K * ith / nth; j < l->K * (ith + 1) / nth; j++) for (int t = 0; t < nt; t++) mf_rest(&q, HX(t), j, E, Y + (size_t) t * (E + 32)); }
+    // 見渡し → 正確なゲート → up と down
+    const uint8_t *row[MF_NT][MF_GROUP]; float co[MF_NT][MF_GROUP], corr[MF_NT] = { 0 }; int ng[MF_NT] = { 0 }; int64_t used = 0, ncand = 0; const size_t gb = H.gs, bs = (size_t) D * 4; const int pd0 = mf_pd[0], pd1 = mf_pd[1], pd2 = mf_pd[2];
+    for (int c; (c = atomic_fetch_add_explicit(&H.chunk, 1, memory_order_relaxed)) * MF_CHUNK < F; ) {
+        const int i0 = c * MF_CHUNK; uint64_t hit[MF_NT] = { 0 }, any = 0;
+        for (int h = 0; h < MF_CHUNK / 32; h++) {
+            const uint8_t *W = l->bits + (size_t) (i0 / 32 + h) * bs; __m256 acc[MF_NT][4];
+            for (int t = 0; t < nt; t++) for (int j = 0; j < 4; j++) acc[t][j] = _mm256_setzero_ps();
+            for (int z = 0; z < C; z++, W += 32 * SK_CH) {
+                if (pd0) for (int q = 0; q < 32 * SK_CH; q += 64) _mm_prefetch((const char *) W + pd0 + q, _MM_HINT_T0);
+                for (int t = 0; t < nt; t++) sk_add(W, H.lut + (size_t) t * D * 4 + (size_t) z * 32 * SK_CH, H.sk[t * C + z], acc[t]);
+            }
+            const float *tau = l->tau + i0 + 32 * h, *ts = l->ts + i0 + 32 * h;
+            for (int j = 0; j < 4; j++) { const __m256 rc = _mm256_rcp_ps(_mm256_loadu_ps(ts + 8 * j)), ta = _mm256_loadu_ps(tau + 8 * j);
+                for (int t = 0; t < nt; t++) hit[t] |= (uint64_t) (unsigned) _mm256_movemask_ps(_mm256_cmp_ps(acc[t][j], _mm256_fnmadd_ps(rc, _mm256_set1_ps(H.base[t]), ta), _CMP_GE_OQ)) << (32 * h + 8 * j); }
+        }
+        for (int t = 0; t < nt; t++) { any |= hit[t]; ncand += __builtin_popcountll(hit[t]); }
+        float gv[MF_CHUNK][MF_NT]; uint64_t sel[MF_NT] = { 0 }, some = 0;
+        for (uint64_t m = any; m; m &= m - 1) {
+            const int i = __builtin_ctzll(m), q = pd1 ? mf_skip(m, pd1) : -1; if (q >= 0) { const char *f = (const char *) l->gate + (size_t) (i0 + q) * gb; for (size_t z = 0; z < gb; z += 64) _mm_prefetch(f + z, _MM_HINT_T0); }
+            for (int t = 0; t < nt; t++) { if (!(hit[t] >> i & 1)) continue; float v; ggml_vec_dot_q2_K_q8_K(E, &v, 0, l->gate + (size_t) (i0 + i) * gb, 0, H.q8k + t * H.qs, 0, 1); if (v >= l->gt[i0 + i]) { gv[i][t] = v / (1 + expf(-v)); sel[t] |= 1ull << i; some |= 1ull << i; } }
+        }
+        for (uint64_t m = some; m; m &= m - 1) {
+            const int k = __builtin_ctzll(m), i = i0 + k, q = pd2 ? mf_skip(m, pd2) : -1; if (q >= 0) { const char *f = (const char *) l->rows + (size_t) (i0 + q) * E; for (int z = 0; z < E; z += 64) _mm_prefetch(f + z, _MM_HINT_T0); }
+            const uint8_t *rw = l->rows + (size_t) i * E;
+            for (int t = 0; t < nt; t++) {
+                if (!(sel[t] >> k & 1)) continue;
+                row[t][ng[t]] = rw + E / 2; co[t][ng[t]++] = (gv[k][t] * l->tu[i] * mf_dot(rw, E, H.xq + (size_t) t * E, H.xs + t * nb, H.off[t]) - l->mean[i]) * l->td[i];
+                if (ng[t] == MF_GROUP) { mf_add(row[t], co[t], ng[t], E, Y + (size_t) t * (E + 32), &corr[t]); ng[t] = 0; } used++;
+            }
+        }
+    }
+    for (int t = 0; t < nt; t++) { if (ng[t]) mf_add(row[t], co[t], ng[t], E, Y + (size_t) t * (E + 32), &corr[t]); H.corr[ith][t] = corr[t]; }
+    #pragma omp atomic
+    H.kept += used;
+    #pragma omp atomic
+    H.cand += ncand;
+    #pragma omp barrier
+    const int step = (E / 16 + nth - 1) / nth * 16, e0 = MIN(E, ith * step), e1 = MIN(E, e0 + step);
+    for (int t = 0; t < nt; t++) {
+        float cs = 0, *o = out + (size_t) t * E; for (int k = 0; k < nth; k++) cs += H.corr[k][t]; const __m256 q = _mm256_set1_ps(cs);
+        for (int e = e0; e < e1; e += 16) {
+            __m256 v0 = _mm256_setzero_ps(), v1 = v0; for (int k = 0; k < nth; k++) { const float *y = H.y + ((size_t) k * MF_NT + t) * (E + 32) + e; v0 = _mm256_add_ps(v0, _mm256_load_ps(y)); v1 = _mm256_add_ps(v1, _mm256_load_ps(y + 8)); }
+            _mm256_storeu_ps(o + e, _mm256_mul_ps(_mm256_add_ps(_mm256_sub_ps(v0, q), _mm256_loadu_ps(l->con + e)), _mm256_loadu_ps(l->out + e))); _mm256_storeu_ps(o + e + 8, _mm256_mul_ps(_mm256_add_ps(_mm256_sub_ps(v1, q), _mm256_loadu_ps(l->con + e + 8)), _mm256_loadu_ps(l->out + e + 8)));
+        }
+    }
+#undef HX
+}
+// x: 入力 (nt 語 x E)、out: CPU の分の答え (同じ形)
+void muse_hyb_run(int il, const float *x, int nt, float *out, int nth) {
+    const hy_layer *l = &H.l[il]; nth = MIN(MAX(nth, 1), MF_THREADS); const int64_t t0 = ggml_time_us();
+    for (int a = 0; a < nt; a += MF_NT) {
+        const int n = MIN(MF_NT, nt - a); atomic_store(&H.chunk, 0);
+        #pragma omp parallel num_threads(nth)
+        hy_work(l, x + (size_t) a * H.E, n, out + (size_t) a * H.E, omp_get_thread_num(), omp_get_num_threads());
+    }
+    H.us += ggml_time_us() - t0; H.n1 += nt;
+}
+void muse_hyb_stat(double *v) { v[0] = (double) H.us; v[1] = (double) H.n1; v[2] = (double) H.kept; v[3] = (double) H.cand; H.us = H.n1 = H.kept = H.cand = 0; }
+
 // GPU が計算していて CPU が休んでいる間に、次に使うものをキャッシュへ読み込んでおく。本番と同じ分け方なので、読んだ本人が使う。
 // il: 0〜 は FFN の層 (見積もりの行列)、-1 は単語選び。kb: 読む量の上限 (全部で、0 なら全部)
 static inline void mf_read(const uint8_t *p, size_t n) {
@@ -867,6 +1005,10 @@ void muse_warm(int il, int nth, int kb) {
 }
 #else
 void muse_warm(int il, int nth, int kb) { (void) il; (void) nth; (void) kb; }
+int muse_hyb_init(const char *path) { (void) path; return 0; }
+int muse_hyb_split(int il) { (void) il; return -1; }
+void muse_hyb_run(int il, const float *x, int nt, float *out, int nth) { (void) il; (void) x; (void) nt; (void) out; (void) nth; }
+void muse_hyb_stat(double *v) { (void) v; }
 int muse_ffn_try(const struct ggml_cgraph *g, int n, const struct ggml_compute_params *p) { (void) g; (void) n; (void) p; return 0; }
 int muse_out_try(const struct ggml_tensor *d, const struct ggml_compute_params *p) { (void) d; (void) p; return 0; }
 #endif

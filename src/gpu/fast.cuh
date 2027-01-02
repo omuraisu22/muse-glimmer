@@ -106,7 +106,7 @@ template <int NC> FI void sum4(const float (&v)[NC][4], float (&out)[NC]) {  // 
 }
 #define FSTEP 64
 template <class F, int NC, bool FUSE, int RB>
-FI void fmv(const uint8_t * __restrict__ x, const uint8_t * __restrict__ gate, const block_q8_1 * __restrict__ y, float * __restrict__ dst, const int bpr, const int nch, const int sy, const int sd, const int glu) {
+FI void fmv(const uint8_t * __restrict__ x, const uint8_t * __restrict__ gate, const block_q8_1 * __restrict__ y, float * __restrict__ dst, const int bpr, const int nch, const int sy, const int sd, const int glu, float * __restrict__ side = nullptr) {  // side: FUSE のとき、up と gate の答えも別々に書く (「清書」用)
     extern __shared__ float sh[];
     const int nw = blockDim.y, c = 32*threadIdx.y + threadIdx.x, r0 = RB*blockIdx.x, fb = F::FB*bpr; const bool live = c < nch; const int cc = live ? c : 0;
     const uint32_t z = threadIdx.x >> 5; uint32_t lo[2]; tab<F>(lo, z);
@@ -148,6 +148,7 @@ FI void fmv(const uint8_t * __restrict__ x, const uint8_t * __restrict__ gate, c
                 float s = 0.0f, a = 0.0f;
                 for (int w = 0; w < nw; ++w) { s += sh[(w*NC + j)*FSTEP + c]; if constexpr (FUSE) a += sh[((nw + w)*NC + j)*FSTEP + c]; }
                 if constexpr (FUSE) {
+                    if (side) { side[r0 + r + c] = a; side[19968 + r0 + r + c] = s; }
                     switch (glu) {
                         case GGML_GLU_OP_SWIGLU: s *= ggml_cuda_op_silu_single(a); break;
                         case GGML_GLU_OP_GEGLU:  s *= ggml_cuda_op_gelu_single(a); break;
@@ -161,4 +162,4 @@ FI void fmv(const uint8_t * __restrict__ x, const uint8_t * __restrict__ gate, c
     }
 }
 #define FMV(name, F, NC, FUSE, RB, REG) \
-extern "C" __global__ __maxnreg__(REG) void name(const uint8_t * x, const uint8_t * gate, const block_q8_1 * y, float * dst, int bpr, int nch, int sy, int sd, int glu) { fmv<F, NC, FUSE, RB>(x, gate, y, dst, bpr, nch, sy, sd, glu); }
+extern "C" __global__ __maxnreg__(REG) void name(const uint8_t * x, const uint8_t * gate, const block_q8_1 * y, float * dst, int bpr, int nch, int sy, int sd, int glu, float * side) { fmv<F, NC, FUSE, RB>(x, gate, y, dst, bpr, nch, sy, sd, glu, FUSE ? side : nullptr); }

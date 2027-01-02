@@ -3502,6 +3502,13 @@ static inline void ggml_graph_compute_thread_sync(struct ggml_compute_state * st
     UNUSED(state);
 }
 
+// 「清書」: 次の仕事を待っているあいだ、GPU の計算を手伝う (src/fine/fine.c の fn_idle・fn_busy)
+static void (* muse_idle_fn)(int) = NULL; static int (* muse_busy_fn)(void) = NULL;
+#ifdef _WIN32
+__declspec(dllexport)
+#endif
+void muse_set_idle(void (* idle)(int), int (* busy)(void)) { muse_busy_fn = busy; muse_idle_fn = idle; }
+
 static inline bool ggml_graph_compute_poll_for_work(struct ggml_compute_state * state) {
     struct ggml_threadpool * threadpool = state->threadpool;
 
@@ -3509,8 +3516,9 @@ static inline bool ggml_graph_compute_poll_for_work(struct ggml_compute_state * 
     // Perhaps, we can adjust it dynamically based on load and things.
     const uint64_t n_rounds = 1024UL * 128 * threadpool->poll;
 
-    for (uint64_t i=0; !ggml_graph_compute_thread_ready(state) && i < n_rounds; i++) {
+    for (uint64_t i=0; !ggml_graph_compute_thread_ready(state) && (i < n_rounds || (muse_busy_fn && muse_busy_fn())); i++) {
         // No new work. Keep polling.
+        if (muse_idle_fn) muse_idle_fn(state->ith);
         ggml_thread_cpu_relax();
     }
 

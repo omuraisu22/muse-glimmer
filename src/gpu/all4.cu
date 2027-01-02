@@ -4,3 +4,4 @@
 #include "src/template-instances/mmq-instance-iq3_xxs.cu"
 #include "kernels.cu"
 #include "rot.cu"
+#include "fine.cu"

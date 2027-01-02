@@ -226,14 +226,23 @@ def norms(A, l):  # 層ごとの倍率。"rope" は、位置の回転をかけ�
     return {**{x: A.w(f"blk.{l}.{x}.weight") for x in NORM}, "rope": l % 4 != 3}
 
 
-KVQ = [""]  # "4" なら、会話の記録 (k と v) を q4_0 で持ったときの計算にする
+KVQ = [""]  # "4"・"5"・"6" なら、会話の記録 (k と v) をその bit で持ったときの計算にする。うしろに r を付けると、llama.cpp と同じく、回転してから丸める
 
 
-def kvq(x):  # ggml の q4_0 と同じ丸め方 (32個ごと)
-    if KVQ[0] != "4":
+def fwht(x, n):  # 最後の次元を n 個ずつ、アダマール変換 (2回かけると元に戻る)
+    y = x.reshape(-1, n); k = 1
+    while k < n:
+        y = y.view(-1, n // k // 2, 2, k); y = torch.stack((y[:, :, 0] + y[:, :, 1], y[:, :, 0] - y[:, :, 1]), 2).view(-1, n); k *= 2
+    return (y / n ** .5).view(x.shape)
+
+
+def kvq(x, n=128):  # ggml の q4_0・q5_0 と同じ丸め方 (32個ごと)。n: 回転の幅 (llama.cpp では k が 128、v が 64)
+    if not KVQ[0]:
         return x
-    y = x.reshape(-1, 32); d = y.gather(1, y.abs().argmax(1, keepdim=True)) / -8
-    return (((y / torch.where(d == 0, 1., d) + 8.5).floor().clamp(0, 15) - 8) * d).view(x.shape)
+    if KVQ[0].endswith("r"):
+        m = KVQ[0]; KVQ[0] = m[:-1]; x = fwht(kvq(fwht(x, n)), n); KVQ[0] = m; return x
+    h = 2 ** (int(KVQ[0]) - 1); y = x.reshape(-1, 32); d = y.gather(1, y.abs().argmax(1, keepdim=True)) / -h
+    return (((y / torch.where(d == 0, 1., d) + h + .5).floor().clamp(0, 2 * h - 1) - h) * d).view(x.shape)
 
 
 def heads(X, g, w):  # 注意の出力をまとめる前 (attn_output の入力)。X は正規化ずみ
@@ -242,7 +251,7 @@ def heads(X, g, w):  # 注意の出力をまとめる前 (attn_output の入力)
     q = R(rms(lin(X, w["attn_q"]).view(B, T, 32, 128).transpose(1, 2)) * g["attn_q_norm"])
     k = R(rms(lin(X, w["attn_k"]).view(B, T, 2, 128).transpose(1, 2)) * g["attn_k_norm"])
     v = lin(X, w["attn_v"]).view(B, T, 2, 128).transpose(1, 2)
-    k, v = kvq(k), kvq(v)
+    k, v = kvq(k, 128), kvq(v, 64)
     o = F.scaled_dot_product_attention(q, k.repeat_interleave(16, 1), v.repeat_interleave(16, 1), is_causal=True)
     return o.transpose(1, 2).reshape(B, T, 4096) * torch.sigmoid(lin(X, w["attn_gate"]))
 

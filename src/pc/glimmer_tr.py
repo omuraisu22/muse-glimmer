@@ -20,6 +20,9 @@ MODES = {"why": "glimmer_why",     # どこの圧縮が答えを悪くしてい�
          "p15": "glimmer_p15",     # 1.5bit の形式の、詰め方と GPU の計算の確かめ
          "attr": "glimmer_attr",  # 本当のずれを、重み1枚ごとに分ける
          "know": "glimmer_know",  # 短い答えの知識の質問で、正しい答えを言えるかを測る
+         "hyb": "glimmer_hyb",    # 1つの層を GPU と CPU に分けて同時に計算する案の検討
+         "top": "glimmer_top",    # 大きく動いた部品だけを CPU が正確に計算し直す案の検討
+         "fine": "glimmer_fine",  # 「清書」用のファイルを作る
          "same": "glimmer_same",  # 本物の llama.cpp の答えを、この道具の計算や元のモデルとくらべる
          "calib": "glimmer_calib",  # 圧縮の手がかりの量をくらべる
          "remake": "glimmer_remake",  # V160: 注意と一部の FFN を、元の重みから作り直す

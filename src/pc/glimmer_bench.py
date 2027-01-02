@@ -32,8 +32,17 @@ def main():
         return aime()
     if env("TR_STAGE", "") == "llama-r":
         return llama_r()
+    if env("TR_STAGE", "") == "folder":
+        return folder()
     if env("TR_STAGE", "") == "real":
         return real()
+    if env("TR_STAGE", "") == "mm":
+        return mm()
+    if env("TR_STAGE", "") == "hyb":  # GPU と CPU に同時に計算させるときの、受け渡しの遅れ (src/gpu/hyb/hybtest.c)
+        wait()
+        for n in env("TR_THREADS", "14").split(","):
+            q = subprocess.run([str(L.safe("hybtest.exe")), str(L.safe("hyb.cubin")), str(int(n))], capture_output=True, text=True, encoding="utf-8", errors="replace"); say(q.stdout.strip() + ("" if q.returncode == 0 else f" 失敗 {q.returncode} {q.stderr[-400:]}"))
+        return
     wait()
     L.setup_tr("select-12.dll", "cudart-tr1.dll")
     exe = L.TR / "muse-replay.exe"
@@ -99,11 +108,32 @@ def real():
     wait(); name = env("TR_BAT", "")
     if not re.fullmatch(r"Glimmer-[\w-]+\.bat", name):
         raise ValueError("使えない名前")
-    e, cmd = read_bat(name); srv = Path(cmd.split()[0]); e["NCFFN"] = re.search(r"-ncffn (\d+)", cmd)[1]; m = re.search(r" -m (\S+)", cmd)[1]; exe = srv.parent / "muse-kld.exe"
+    e, cmd = read_bat(name); srv = Path(cmd.split()[0]); e["NCFFN"] = re.search(r"-ncffn (\d+)", cmd)[1]; m = re.search(r" -m (\S+)", cmd)[1]; exe = srv.parent / "muse-kld2.exe"
     if not exe.exists():
-        shutil.copy2(L.safe("muse-kld.exe"), exe)
-    q = subprocess.run([str(exe), m, str(L.LOOP / "kld-text.bin"), str(L.safe(f"kld-{env('TR_OUT', 'real')}.bin"))], cwd=srv.parent, env=e, capture_output=True, text=True, encoding="utf-8", errors="replace")
-    say(f"{name}: " + (q.stdout.strip().splitlines() or ["?"])[-1] + ("" if q.returncode == 0 else f" 失敗 {q.returncode} {q.stderr[-800:]}"))
+        shutil.copy2(L.safe("muse-kld2.exe"), exe)
+    if env("TR_KCH", ""):  # 1,2,8,64 なら、その語数ずつまとめて読ませて、全部の語の確率を kld-<TR_OUT>.bin.c<語数> に書く
+        e["KCH"] = env("TR_KCH", "")
+    for kv in env("TR_ENV", "").split(",") if env("TR_ENV", "") else []:  # MUSE_ で始まる設定だけを足す
+        k, v = kv.split("=", 1); assert k.startswith("MUSE_"); e[k] = v
+    if env("TR_DLL", ""):  # GPU の計算をはさむ DLL だけを、ためしに取りかえる (あとで戻す)
+        keep = (srv.parent / "cudart64_12.dll").read_bytes(); L.swap(L.safe(env("TR_DLL", "")), srv.parent / "cudart64_12.dll")
+    q = subprocess.run([str(exe), m, str(L.safe(env("TR_TEXT", "kld-text.bin"))), str(L.safe(f"kld-{env('TR_OUT', 'real')}.bin"))], cwd=srv.parent, env=e, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if env("TR_DLL", ""):
+        (srv.parent / "old.part").write_bytes(keep); os.replace(srv.parent / "old.part", srv.parent / "cudart64_12.dll")
+    say(f"{name} {env('TR_ENV', '')}: " + (q.stdout.strip().splitlines() or ["?"])[-1] + ("" if q.returncode == 0 else f" 失敗 {q.returncode} {q.stderr[-800:]}"))
+
+
+def mm():
+    """重み1枚ずつの掛け算が、まとめて計算 (N語) でも1語ずつと同じ答えになるか (muse-mm.exe、src/server/mmtest.cpp)。起動ファイル (TR_BAT) と同じ設定・同じ DLL を通す"""
+    import re
+    wait(); name = env("TR_BAT", ""); ls = env("TR_LAYERS", "0,20")
+    if not re.fullmatch(r"Glimmer-[\w-]+\.bat", name) or not re.fullmatch(r"[\d,]+", ls):
+        raise ValueError("使えない名前")
+    e, cmd = read_bat(name); d = Path(cmd.split()[0]).parent; m = re.search(r" -m (\S+)", cmd)[1]; exe = d / "muse-mm.exe"; shutil.copy2(L.safe("muse-mm.exe"), exe)
+    for kv in env("TR_ENV", "").split(",") if env("TR_ENV", "") else []:
+        k, v = kv.split("=", 1); assert k.startswith("MUSE_"); e[k] = v
+    q = subprocess.run([str(exe), m, ls], cwd=d, env=e, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    say(f"{name} {env('TR_ENV', '')} 1語ずつとまとめての違い:\n" + q.stdout + ("" if q.returncode == 0 else f" 失敗 {q.returncode} {q.stderr[-800:]}"))
 
 
 def llama_r():
@@ -113,6 +143,21 @@ def llama_r():
     for x in n:
         L.link(L.TR / x, r / x)
     say(f"llama-r: {len(n)}個を置きました。" + " ".join(f"{x.name}:{x.stat().st_size}{'' if x.stat().st_nlink > 1 else '(写し)'}" for x in sorted(r.iterdir())))
+
+
+def folder():
+    """ためし用のフォルダ glimmer/<TR_DIR> を、llama-r と同じファイル (容量は増えない) で用意して、TR_SWAP (loop のファイル:置く名前,…) だけを取りかえる"""
+    import re
+    d = env("TR_DIR", "llama-f")
+    if not re.fullmatch(r"llama-f\w*", d):
+        raise ValueError("使えない名前")
+    t = L.G / d; t.mkdir(exist_ok=True)
+    for f in (L.G / "llama-r").iterdir():
+        if f.is_file() and f.suffix in (".dll", ".exe", ".fix", ".cubin"):
+            L.link(f, t / f.name)
+    for kv in env("TR_SWAP", "").split(",") if env("TR_SWAP", "") else []:
+        a, b = kv.split(":"); assert re.fullmatch(r"[\w.-]+\.(dll|exe|cubin)", b), b; L.swap(L.safe(a), t / b)
+    say(f"{d}: {len(list(t.iterdir()))}個 {env('TR_SWAP', '')}")
 
 
 def read_bat(name):
