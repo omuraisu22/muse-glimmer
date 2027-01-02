@@ -11,6 +11,7 @@ RAM には、よく選ばれる順に並べて置く (CPU が、近い場所を�
 TR_BASE=V170 TR_NAME=F170 TR_K=3300 (「,」で並べると、賢さの見積もりはそれぞれについて出す。ファイルに書くしきい値は、はじめのもの)。TR_KEEP=0.6: よく選ばれる6割の部品だけを RAM に置く。
 TR_QUICK=1: 速さと動作の確かめ用。手がかりは選ぶ用の文章だけで、gate と up は単純に丸める
 TR_FROM=F170: gate・up・down の行は、前に作ったファイルのものを使う (時間のかかる丸めをしない)。しきい値と、down の誤差の分だけを作り直す
+TR_FAST=1: 賢さの見積もりは、選ぶ用の文章だけで行う (採点用のほうの数字は意味がない)
 TR_CHECK=1: 層ごとに、FFN の出力の誤差 (元のモデルの計算に対する割合) が、清書でどこまで減るかを見る
 TR_NOW=1: 清書の分を、次の層の注意のあとではなく、FFN のすぐあとで足すときの計算にする (glimmer_same.py、glimmer_eval.py、glimmer_learn.py でも同じ)
 できるもの: glimmer/llama-r/muse-fine-<名前>.bin、loop/fine-result.json"""
@@ -21,7 +22,7 @@ from glimmer_eval import load
 import glimmer_lab as lab, glimmer_remake as rmk
 from glimmer_ora import hadamard
 
-BASE, NAME, KS = env("TR_BASE", "V170"), env("TR_NAME", "F170"), [int(x) for x in env("TR_K", "3300").split(",")]
+BASE, NAME, KS = env("TR_BASE", "V170"), env("TR_NAME", "F170"), env("TR_K", "3300").split(",")  # うしろに g を付けると、直した部品の答えを、down の計算の前に GPU に返すときの見積もり (CPU は down の行を読まない)
 L0, MORE, DAMP = int(env("TR_L0", "11")), int(env("TR_TOKENS", "60000")), float(env("TR_DAMP", "0.03"))
 QUICK = env("TR_QUICK", "") == "1"
 RA, RD = 64 + 1664 * 2, 1664  # 1つの部品: 前半 (倍率 (gate, up, down) と空き、gate と up の 2bit の行) と、後半 (down の 2bit の行)
@@ -180,7 +181,7 @@ def make(l, H, T8, A, g, ys):
 
 def main():
     begin(); lab.HAD = hadamard(DEV); rmk.signs(); from glimmer_calib import mix
-    z = np.load(DATA); keep, tiny = z["keep"], int(env("V2_TEST", "0")) > 0; ev, val = Docs(z, "ev", pick=np.array([0, 1, 20, 21]) if tiny else None), Docs(z, "val", pick=np.array([0, 9]) if tiny else None)
+    z = np.load(DATA); keep, tiny = z["keep"], int(env("V2_TEST", "0")) > 0; ev, val = Docs(z, "ev", pick=np.array([0, 1, 20, 21]) if tiny or env("TR_FAST", "") == "1" else None), Docs(z, "val", pick=np.array([0, 9]) if tiny else None)
     cal = [Docs(z, "val", pick=np.array([0, 9]) if tiny else None)] if QUICK or FROM else [Docs(z, "cal", pick=np.arange(4) if tiny else None)] + mix(MORE, 1, tiny); T8, A = Gguf(Q8), open_(BASE, Gguf(Q8)); SG = rmk.SG[E]
     pos = np.full(1 << 18, -1, np.int64); pos[keep] = np.arange(len(keep)); uni = np.unique(np.concatenate([d.ids.ravel() for d in (ev, val, *cal)])); small = A.t["token_embd.weight"][0][1] == len(keep)
     tab = table([((A, pos[i]) if pos[i] >= 0 else (T8, i)) if small else (A, i) for i in uni], uni); XC, XS = [d.embed(tab) for d in cal], {k: [d.embed(tab) for d in (val, ev)] for k in KS}; del tab; free()
@@ -214,8 +215,8 @@ def main():
             if EK:  # down の、GPU の重みに足りない分
                 d = had(((T8.w(nm(l, "ffn_down")).float() - w["ffn_down"].float()) * g["post_ffw_norm"][:, None]).T.contiguous() * SG, 1); c["qe"], c["te"] = two(d); c["cut2"] = 0.; r["誤差"] = round(float((((c["qe"].float() - 1.5) * c["te"][:, None] - d) ** 2).sum() / (d ** 2).sum()), 4); del d; free()
             fi = Fine(c)
-            au = [(v, lin(v, w["ffn_gate"]), lin(v, w["ffn_up"])) for v in ys[:3000].split(512)]; sc = torch.cat([fi.score(a_, u_).float() for _, a_, u_ in au]); kth = lambda v, k: float(torch.topk(v.view(-1).cpu(), max(1, int(len(sc) * k)))[0][-1]); v = (sc * (sc >= kth(sc, KS[0]))).sum(0); keep_ = v.argsort(descending=True)[:NR]; z_ = torch.zeros(NF, device=DEV); z_[keep_] = 1; c["ca"] *= z_; c["cu"] *= z_; sc *= z_  # 選ばれたときの誤差の合計が小さい部品は、RAM に置かない
-            tau = {k: kth(sc, k) for k in KS}; fq = (sc >= tau[KS[0]]).float().mean(0); keep_ = keep_[fq[keep_].argsort(descending=True)]; df = torch.cat([(fi.diff(*x) * c["td"]).abs() for x in au]); cut = {k: kth(df * (sc >= tau[k]), k * PD) if PD < 1 else 0. for k in KS}; NE, ek = 0, None
+            au = [(v, lin(v, w["ffn_gate"]), lin(v, w["ffn_up"])) for v in ys[:3000].split(512)]; sc = torch.cat([fi.score(a_, u_).float() for _, a_, u_ in au]); nk = lambda k: int(k.rstrip("g")); kth = lambda v, k: float(torch.topk(v.view(-1).cpu(), max(1, int(len(sc) * k)))[0][-1]); v = (sc * (sc >= kth(sc, nk(KS[0])))).sum(0); keep_ = v.argsort(descending=True)[:NR]; z_ = torch.zeros(NF, device=DEV); z_[keep_] = 1; c["ca"] *= z_; c["cu"] *= z_; sc *= z_  # 選ばれたときの誤差の合計が小さい部品は、RAM に置かない
+            tau = {k: kth(sc, nk(k)) for k in KS}; fq = (sc >= tau[KS[0]]).float().mean(0); keep_ = keep_[fq[keep_].argsort(descending=True)]; df = torch.cat([(fi.diff(*x) * c["td"]).abs() for x in au]); cut = {k: kth(df * (sc >= tau[k]), nk(k) * PD) if PD < 1 else 0. for k in KS}; NE, ek = 0, None
             if EK:
                 q = torch.cat([((fi.diff(*x) + F.silu(x[1]) * x[2]) * c["te"]).abs() for x in au]) * (sc >= tau[KS[0]]); ek = (q ** 2 * (q >= kth(q, EK))).sum(0).argsort(descending=True)[:int(round(NF * EKP / 256)) * 256]; NE = len(ek); z_ = torch.zeros(NF, device=DEV); z_[ek] = 1; z_ *= (c["ca"] + c["cu"] > 0); c["te"] *= z_; c["cut2"] = max(kth(q * z_, EK), 1e-20); fi = None; fi = Fine(c); del q
             del sc, df
@@ -243,7 +244,10 @@ def main():
                         X[k] = ffn(x, g, w).to(BF).to("cpu"); continue
                     o, c_ = [], []
                     for y in yf(x).view(-1, E).split(1024):
-                        a, u = lin(y, w["ffn_gate"]), lin(y, w["ffn_up"]); v = lin(F.silu(a) * u, w["ffn_down"]); rr = torch.rsqrt((v ** 2).mean(-1, keepdim=True) + 1e-8); d, m, m2 = fi.run(y, a, u, tau[s], cut[s]); o.append(v * rr * g["post_ffw_norm"]); c_.append(d * rr); cn[s][0] += float(m.sum()); cn[s][1] += float(m2.sum()); cn[s][2] += len(y); cn[s][3] += getattr(fi, "n2", 0.)
+                        a, u = lin(y, w["ffn_gate"]), lin(y, w["ffn_up"])
+                        if s[-1] == "g":
+                            m = fi.score(a, u) >= tau[s]; v = lin(F.silu(a) * u + fi.diff(y, a, u) * m, w["ffn_down"]); v = v * torch.rsqrt((v ** 2).mean(-1, keepdim=True) + 1e-8) * g["post_ffw_norm"]; o.append(v); c_.append(torch.zeros_like(v)); cn[s][0] += float(m.sum()); cn[s][2] += len(y); continue
+                        v = lin(F.silu(a) * u, w["ffn_down"]); rr = torch.rsqrt((v ** 2).mean(-1, keepdim=True) + 1e-8); d, m, m2 = fi.run(y, a, u, tau[s], cut[s]); o.append(v * rr * g["post_ffw_norm"]); c_.append(d * rr); cn[s][0] += float(m.sum()); cn[s][1] += float(m2.sum()); cn[s][2] += len(y); cn[s][3] += getattr(fi, "n2", 0.)
                     o, c_ = torch.cat(o).view(x.shape), torch.cat(c_).view(x.shape)
                     if l == LAYERS - 1 or NOW:
                         X[k] = (x + o + c_).to(BF).to("cpu")
@@ -253,7 +257,10 @@ def main():
             say(f"  {l}層 gate のずれ {r['ffn_gate'][0]}→{r['ffn_gate'][1]:.1%} up {r['ffn_up'][0]}→{r['ffn_up'][1]:.1%} down 2bit {r['ffn_down']:.1%}  選んだ数 " + " ".join(f"{k}:{a / n_:.0f}→{b / n_:.0f}" + (f"、down の誤差 {e / n_:.0f} (2bit {r['誤差']:.1%})" if EK else "") for k, (a, b, n_, e) in cn.items()) + f"  ({time.time() - t0:.0f}秒、{vram()})"); del c, fi
         del w; free()
     f.seek(0); f.write(hd); f.close(); os.replace(PART, FILE)
-    T = torch.load(OUT / "teacher.pt") if not tiny else {"val": XS[KS[0]][0], "ev": XS[KS[0]][1]}; O, on, new = head(T8, keep), T8.w("output_norm.weight"), A.w("output_norm.weight"); J = json.loads(RES.read_text(encoding="utf-8")) if RES.exists() else {}
+    T = torch.load(OUT / "teacher.pt") if not tiny else {"val": XS[KS[0]][0], "ev": XS[KS[0]][1]}
+    if env("TR_FAST", "") == "1" and not tiny:  # 急ぐときは、選ぶ用の文章だけで見る
+        T["ev"] = [x.clone() for x in XS[KS[0]][1]]
+    O, on, new = head(T8, keep), T8.w("output_norm.weight"), A.w("output_norm.weight"); J = json.loads(RES.read_text(encoding="utf-8")) if RES.exists() else {}
     for s in KS:
         a, b = (score(D, X, T[q], on, O, new, pos) for D, X, q in zip((val, ev), XS[s], ("val", "ev"))); J[f"{NAME}|{s}"] = {"選ぶ用": a.tolist(), "文章ごと": b.tolist(), "日本語か": ev.ja.tolist()}; say(f"{NAME} 1語あたり {s}個: 選ぶ用のずれ {a[:, 0].mean():.4f}  採点用 {show(b, ev.ja)}")
     J[f"{NAME}|層"] = info; put(RES, json.dumps(J, ensure_ascii=False)); say(f"できました: {FILE.name} {FILE.stat().st_size / 1e9:.2f}GB ({(time.time() - t0) / 60:.0f}分)")
