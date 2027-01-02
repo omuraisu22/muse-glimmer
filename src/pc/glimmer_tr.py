@@ -15,6 +15,7 @@ MODES = {"why": "glimmer_why",     # どこの圧縮が答えを悪くしてい�
          "bench": "glimmer_bench",  # CPU の計算だけを再生して比べる
          "lab": "glimmer_lab",     # 新しい圧縮の検討
          "gain": "glimmer_gain",  # 圧縮で縮んだ分を、行ごとの倍率で戻す
+         "pack": "glimmer_pack",   # 作り直した重みから GGUF を作る
          "p15": "glimmer_p15",     # 1.5bit の形式の、詰め方と GPU の計算の確かめ
          "attr": "glimmer_attr",  # 本当のずれを、重み1枚ごとに分ける
          "calib": "glimmer_calib",  # 圧縮の手がかりの量をくらべる

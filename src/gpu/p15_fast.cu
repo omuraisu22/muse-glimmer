@@ -7,30 +7,31 @@
 #include "src/mm.cuh"
 #include "p15.cuh"
 
-// 重みの並び: 列の組 (256列) のうち、はじめの lo 個は1枚、残りは2枚重ね。lo = bpr なら全部1枚、lo = 0 なら全部2枚
-struct p15_mat { const uint8_t * p; int pair, words; bool two; };  // この組 (256行) の先頭、2行ぶんのバイト数、自分の語の場所、2枚重ねか
-
-template <int NC>
-static __device__ __forceinline__ void p15_four(const p15_mat & m, const int bpr, const int c, const bool live, p15_hist & h, p15_hist & g, int i2, const int (&u)[NC][8], const float (&ds)[NC], float (&out)[NC]) {
+// r: この4行の先頭。ST: 重ねる枚数
+template <int NC, int ST>
+static __device__ __forceinline__ void p15_four(const uint8_t * r, const int bpr, const int nch, const int c, const bool live, p15_hist (&h)[ST], const int (&u)[NC][8], const float (&ds)[NC], float (&out)[NC]) {
     float v[NC][4];
 #pragma unroll
     for (int j = 0; j < NC; ++j)
 #pragma unroll
         for (int i = 0; i < 4; ++i) v[j][i] = 0.0f;
     if (live) {
+        const uint2 d = ((const uint2 *) r)[c >> 3]; const uint32_t dd[4] = { d.x & 0xffffu, d.x >> 16, d.y & 0xffffu, d.y >> 16 };
+        if constexpr (ST == 1) {
+            const uint2 * q = (const uint2 *) (r + 8*bpr) + c; const uint2 w0 = q[0], w1 = q[nch], w2 = q[2*nch]; int s[4][NC];
+            p15_pair<NC>(w0.x, w0.y, w1.x, h[0], u, s[0], s[1]); p15_pair<NC>(w1.y, w2.x, w2.y, h[0], u, s[2], s[3]);
 #pragma unroll
-        for (int i = 0; i < 2; ++i) {
-            const uint8_t * r = m.p + (size_t) (i2 + i)*m.pair; const uint32_t * w = (const uint32_t *) (r + m.words); const uint16_t * d = (const uint16_t *) r + (c >> 3);
-            int s0[NC], s1[NC]; p15_pair<NC>(w[0], w[1], w[2], h, u, s0, s1);
-            if (m.two) {
-                int t0[NC], t1[NC]; float a0, b0, a1, b1; p15_scale2(d[0], a0, b0); p15_scale2(d[bpr], a1, b1); p15_pair<NC>(w[3], w[4], w[5], g, u, t0, t1);
+            for (int i = 0; i < 4; ++i) { half e; *(uint16_t *) &e = (uint16_t) dd[i]; const float a = __half2float(e);
 #pragma unroll
-                for (int j = 0; j < NC; ++j) { v[j][2*i] = ((float) s0[j]*a0 + (float) t0[j]*b0)*ds[j]; v[j][2*i + 1] = ((float) s1[j]*a1 + (float) t1[j]*b1)*ds[j]; }
-            } else {
-                half e0, e1; *(uint16_t *) &e0 = d[0]; *(uint16_t *) &e1 = d[bpr]; const float a0 = __half2float(e0), a1 = __half2float(e1);
+                for (int j = 0; j < NC; ++j) v[j][i] = (float) s[i][j]*(a*ds[j]); }
+        } else {
+            const uint4 * q = (const uint4 *) (r + 8*bpr) + c; const uint4 w0 = q[0], w1 = q[nch], w2 = q[2*nch]; int s[4][NC], t[4][NC];
+            p15_pair<NC>(w0.x, w0.y, w0.z, h[0], u, s[0], s[1]); p15_pair<NC>(w0.w, w1.x, w1.y, h[1], u, t[0], t[1]);
+            p15_pair<NC>(w1.z, w1.w, w2.x, h[0], u, s[2], s[3]); p15_pair<NC>(w2.y, w2.z, w2.w, h[1], u, t[2], t[3]);
 #pragma unroll
-                for (int j = 0; j < NC; ++j) { v[j][2*i] = (float) s0[j]*a0*ds[j]; v[j][2*i + 1] = (float) s1[j]*a1*ds[j]; }
-            }
+            for (int i = 0; i < 4; ++i) { float a, b; p15_scale2(dd[i], a, b);
+#pragma unroll
+                for (int j = 0; j < NC; ++j) v[j][i] = ((float) s[i][j]*a + (float) t[i][j]*b)*ds[j]; }
         }
     }
     const bool o1 = threadIdx.x & 1, o2 = threadIdx.x & 2;
@@ -44,25 +45,12 @@ static __device__ __forceinline__ void p15_four(const p15_mat & m, const int bpr
     }
 }
 
-// 行の組 (256行) のうち、はじめの rlo 組は1枚、残りは2枚重ね。列の組は、はじめの clo 組が1枚
-static __device__ __forceinline__ p15_mat p15_at(const uint8_t * x, const int g, const int bpr, const int c, const int rlo, const int clo) {
-    p15_mat m; const int cb = c >> 3; const bool rows = rlo >= 0;  // rows: 行で分ける形
-    if (rows) {
-        m.two = g >= rlo; m.pair = 2*bpr*(m.two ? 98 : 50); m.words = 4*bpr + c*(m.two ? 24 : 12);
-        m.p = x + (size_t) 256*bpr*((size_t) min(g, rlo)*50 + (size_t) max(g - rlo, 0)*98);
-    } else {
-        m.two = cb >= clo; m.pair = 2*(clo*50 + (bpr - clo)*98); m.words = 4*bpr + (m.two ? clo*96 + (c - clo*8)*24 : c*12);
-        m.p = x + (size_t) 128*g*m.pair;
-    }
-    return m;
-}
-
 #define P15_STEP 64
-template <int NC, bool FUSE>
+template <int NC, int ST, bool FUSE>
 static __device__ __forceinline__ void p15_mv(const uint8_t * __restrict__ x, const uint8_t * __restrict__ gate, const block_q8_1 * __restrict__ y, float * __restrict__ dst,
-                                             const int bpr, const int nch, const int sy, const int sd, const int glu, const int rlo, const int clo, const int grlo) {
+                                             const int bpr, const int nch, const int sy, const int sd, const int glu) {
     extern __shared__ float sh[];
-    const int nw = blockDim.y, c = 32*threadIdx.y + threadIdx.x, g = blockIdx.x; const bool live = c < nch; const int cc = live ? c : 0;
+    const int nw = blockDim.y, c = 32*threadIdx.y + threadIdx.x, r0 = 256*blockIdx.x, fb = 4*bpr*(ST == 1 ? 50 : 98); const bool live = c < nch; const int cc = live ? c : 0;
     int u[NC][8]; float ds[NC];
 #pragma unroll
     for (int j = 0; j < NC; ++j) {
@@ -71,17 +59,17 @@ static __device__ __forceinline__ void p15_mv(const uint8_t * __restrict__ x, co
         for (int i = 0; i < 8; ++i) u[j][i] = get_int_b4(q->qs, i);
         ds[j] = live ? __low2float(q->ds) : 0.0f;
     }
-    p15_hist h = {}, h2 = {}, k = {}, k2 = {};
-    const p15_mat m = p15_at(x, g, bpr, cc, rlo, clo), mg = FUSE ? p15_at(gate, g, bpr, cc, grlo, clo) : m;
+    p15_hist h[ST] = {}, k[ST] = {};
+    const uint8_t * p = x + (size_t) (r0/4)*fb, * pg = gate + (FUSE ? (size_t) (r0/4)*fb : 0);
     for (int r = 0; r < 256; r += P15_STEP) {
         for (int i = 0; i < P15_STEP; i += 4) {
             float o[NC];
-            p15_four<NC>(m, bpr, cc, live, h, h2, (r + i)/2, u, ds, o);
+            p15_four<NC, ST>(p, bpr, nch, cc, live, h, u, ds, o); p += fb;
             if (threadIdx.x < 4)
 #pragma unroll
                 for (int j = 0; j < NC; ++j) sh[(threadIdx.y*NC + j)*P15_STEP + i + threadIdx.x] = o[j];
             if constexpr (FUSE) {
-                p15_four<NC>(mg, bpr, cc, live, k, k2, (r + i)/2, u, ds, o);
+                p15_four<NC, ST>(pg, bpr, nch, cc, live, k, u, ds, o); pg += fb;
                 if (threadIdx.x < 4)
 #pragma unroll
                     for (int j = 0; j < NC; ++j) sh[((nw + threadIdx.y)*NC + j)*P15_STEP + i + threadIdx.x] = o[j];
@@ -100,21 +88,29 @@ static __device__ __forceinline__ void p15_mv(const uint8_t * __restrict__ x, co
                         default:                 s *= a; break;
                     }
                 }
-                dst[j*sd + 256*g + r + c] = s;
+                dst[j*sd + r0 + r + c] = s;
             }
         }
         __syncthreads();
     }
 }
-#define P15_KERNEL(name, NC, FUSE) \
-extern "C" __global__ void name(const uint8_t * x, const uint8_t * gate, const block_q8_1 * y, float * dst, int bpr, int nch, int sy, int sd, int glu, int rlo, int clo, int grlo) { \
-    p15_mv<NC, FUSE>(x, gate, y, dst, bpr, nch, sy, sd, glu, rlo, clo, grlo); }
-P15_KERNEL(p15_mv1, 1, false)
-P15_KERNEL(p15_mv1g, 1, true)
-P15_KERNEL(p15_mv2, 2, false)
-P15_KERNEL(p15_mv3, 3, false)
-P15_KERNEL(p15_mv4, 4, false)
-P15_KERNEL(p15_mv5, 5, false)
-P15_KERNEL(p15_mv6, 6, false)
-P15_KERNEL(p15_mv7, 7, false)
-P15_KERNEL(p15_mv8, 8, false)
+#define P15_KERNEL(name, NC, ST, FUSE) \
+extern "C" __global__ void name(const uint8_t * x, const uint8_t * gate, const block_q8_1 * y, float * dst, int bpr, int nch, int sy, int sd, int glu) { p15_mv<NC, ST, FUSE>(x, gate, y, dst, bpr, nch, sy, sd, glu); }
+P15_KERNEL(p15_mv1g, 1, 1, true)
+P15_KERNEL(p30_mv1g, 1, 2, true)
+P15_KERNEL(p15_mv1, 1, 1, false)
+P15_KERNEL(p15_mv2, 2, 1, false)
+P15_KERNEL(p15_mv3, 3, 1, false)
+P15_KERNEL(p15_mv4, 4, 1, false)
+P15_KERNEL(p15_mv5, 5, 1, false)
+P15_KERNEL(p15_mv6, 6, 1, false)
+P15_KERNEL(p15_mv7, 7, 1, false)
+P15_KERNEL(p15_mv8, 8, 1, false)
+P15_KERNEL(p30_mv1, 1, 2, false)
+P15_KERNEL(p30_mv2, 2, 2, false)
+P15_KERNEL(p30_mv3, 3, 2, false)
+P15_KERNEL(p30_mv4, 4, 2, false)
+P15_KERNEL(p30_mv5, 5, 2, false)
+P15_KERNEL(p30_mv6, 6, 2, false)
+P15_KERNEL(p30_mv7, 7, 2, false)
+P15_KERNEL(p30_mv8, 8, 2, false)

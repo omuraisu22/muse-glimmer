@@ -110,8 +110,10 @@ class Gguf:
             else:
                 self.p += self.SZ[t]
         u("I"); nt = u("Q"); nk = u("Q")
+        k0 = self.p
         for _ in range(nk):
             skip(8); skip(u("I"))
+        self.kv = (nk, bytes(b[k0:self.p]))  # 設定の部分 (そのまま写すときに使う)
         self.t = {}
         for _ in range(nt):
             n = u("Q"); nm = b[self.p:self.p + n].decode(); self.p += n

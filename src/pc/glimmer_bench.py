@@ -29,6 +29,8 @@ def main():
         return bat()
     if env("TR_STAGE", "") == "aime":
         return aime()
+    if env("TR_STAGE", "") == "llama-r":
+        return llama_r()
     wait()
     L.setup_tr("select-12.dll", "cudart-tr1.dll")
     exe = L.TR / "muse-replay.exe"
@@ -86,6 +88,15 @@ def kld():
             kl[t] = float((p * np.log(np.maximum(p, 1e-12) / np.maximum(qv, 1e-12))).sum() - p.sum() + qv.sum())
         say(f"[{r}] ずれ {kl.mean():.5f} (中央 {np.median(kl):.5f})、1位が同じ {100 * (a[:, 0, 0] == ref[:, 0, 0]).mean():.2f}%  {last}")
     L.swap(L.safe("select-12.dll"), L.TR / "ggml-cpu-alderlake.dll")
+
+
+def llama_r():
+    """作り直した重み (回転つき・1.5bit・2枚重ね) を動かすフォルダ glimmer/llama-r を用意する。llama-tr と同じファイルを、容量を増やさずに置く。すでにあるもの (GPU と CPU の計算) は変えない"""
+    r = L.G / "llama-r"; r.mkdir(exist_ok=True)
+    n = [f.name for f in L.TR.iterdir() if f.is_file() and f.suffix in (".dll", ".exe") and not (r / f.name).exists() and not f.name.startswith(("muse-cpu", "replay"))]
+    for x in n:
+        L.link(L.TR / x, r / x)
+    say(f"llama-r: {len(n)}個を置きました。" + " ".join(f"{x.name}:{x.stat().st_size}{'' if x.stat().st_nlink > 1 else '(写し)'}" for x in sorted(r.iterdir())))
 
 
 def read_bat(name):

@@ -21,7 +21,7 @@ class Mod:
         return f
 
     def go(self, f, grid, block, shmem, args):
-        a = [ctypes.c_void_p(x.data_ptr()) if torch.is_tensor(x) else ctypes.c_int(x) for x in args]
+        a = [ctypes.c_void_p(x.data_ptr()) if torch.is_tensor(x) else ctypes.c_int(x) if isinstance(x, (int, np.integer)) else x for x in args]  # ctypes のものは、そのまま渡す
         v = (ctypes.c_void_p * len(a))(*[ctypes.cast(ctypes.byref(x), ctypes.c_void_p) for x in a])
         self.ok(self.cu.cuLaunchKernel(f, *grid, *block, shmem, None, v, None))
 

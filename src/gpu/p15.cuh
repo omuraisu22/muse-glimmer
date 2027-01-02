@@ -1,7 +1,8 @@
 // 自作の形式 その3: 1個 1.5bit の符号 (8段)。2行で1組 (偶数行 1ビット、奇数行 2ビット)。256行が1本の並びで、段は、自分のビットと前の行のビットの XOR だけで決まる
 //  入れ物は、256個ごとに 50バイト (1枚: IQ1_S と同じ大きさ) か 98バイト (2枚重ね: IQ3_XXS と同じ大きさ)
-//  2行 = [偶数行の倍率 (16bit の小数) × bpr][奇数行の倍率 × bpr][32個ごとに A, B, C (と、2枚目の A, B, C) の 32bit]。bpr = 1行の256個の数
-//  2枚重ねのときの倍率は、2つの倍率を 16bit に詰めてある: 上の9bit = 1枚目 2^(-7.5 - a*12.5/512)、下の7bit = 2枚目は1枚目の 2^(-b/32) 倍。1枚のときは 16bit の小数
+//  4行ずつまとめて置く: [256個ごとに、4行ぶんの倍率 16bit × 4][語の面 0][面 1][面 2]。面は、1枚なら 64bit、2枚なら 128bit を、32個ごとに並べたもの
+//    1枚: (A0 B0)(C0 A1)(B1 C1)   2枚: (A0 B0 C0 a0)(b0 c0 A1 B1)(C1 a1 b1 c1)。大文字は1枚目、小文字は2枚目、0 と 1 は行の組
+//  倍率: 1枚なら 16bit の小数。2枚なら、2つの倍率を 16bit に詰めてある: 上の9bit = 1枚目 2^(-7.5 - a*12.5/512)、下の7bit = 2枚目は1枚目の 2^(-b/32) 倍
 //  j ビット目の列は tr3 と同じ
 #pragma once
 #define P15_FN static __device__ __forceinline__
@@ -9,7 +10,8 @@ P15_FN uint32_t p15_perm(uint32_t x, uint32_t y, uint32_t s) { uint32_t r; asm("
 P15_FN int p15_dp(uint32_t a, int b, int c) { int r; asm("dp4a.s32.s32 %0, %1, %2, %3;" : "=r"(r) : "r"(a), "r"(b), "r"(c)); return r; }
 P15_FN uint32_t p15_x3(uint32_t a, uint32_t b, uint32_t c) { uint32_t r; asm("lop3.b32 %0, %1, %2, %3, 0x96;" : "=r"(r) : "r"(a), "r"(b), "r"(c)); return r; }
 P15_FN uint32_t p15_sel(uint32_t a, uint32_t b, uint32_t m) { return (a & m) | (b & ~m); }
-P15_FN void p15_scale2(uint16_t v, float & a, float & b) { a = exp2f(-7.5f - (float) (v >> 7)*(12.5f/512.0f)); b = a*exp2f((float) (v & 127)*(-1.0f/32.0f)); }
+P15_FN float p15_exp2(float x) { float r; asm("ex2.approx.ftz.f32 %0, %1;" : "=f"(r) : "f"(x)); return r; }
+P15_FN void p15_scale2(uint32_t v, float & a, float & b) { a = p15_exp2(-7.5f - (float) (v >> 7)*(12.5f/512.0f)); b = a*p15_exp2((float) (v & 127)*(-1.0f/32.0f)); }
 struct p15_hist { uint32_t a[2], b[3], c[3]; };  // 前の組のビット ([0] が1つ前)
 
 // 段の番号の3つの面 → 4ビットずつ 32個。n[k] の t 番目は、列 4*(2k + (t>>2)) + (t&3)

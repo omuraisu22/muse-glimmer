@@ -114,7 +114,8 @@ def main():
     begin()
     z, zt = np.load(DATA), np.load(TRAIN)
     keep = z["keep"]
-    A, T8, sp = Gguf(find(BASE)), Gguf(Q8), Sparse(SPARSE)
+    from glimmer_attr import open_
+    T8 = Gguf(Q8); A, sp = open_(BASE, T8), Sparse(SPARSE)  # BASE は、glimmer_remake.py で作り直したフォルダの名前でもよい
     pos = np.full(1 << 18, -1, np.int64); pos[keep] = np.arange(len(keep))
     tiny = int(env("V2_TEST", "0")) > 0
     n_ = 6 if tiny else None
