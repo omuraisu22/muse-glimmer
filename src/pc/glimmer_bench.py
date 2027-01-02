@@ -275,10 +275,12 @@ def bat():
                 raise RuntimeError("起動に5分より長くかかった")
             time.sleep(1)
         say(f"起動 {time.time() - t:.0f}秒、画面 {len(urllib.request.urlopen(u + '/', timeout=20).read())} バイト、メモリの空き {m0[0]:.1f} → {mem()[0]:.1f}GB (全部で {m0[1]:.1f}GB)")
+        S = [0, 0., 0, 0]
         for q in ("日本の四季について、やさしく説明して。", "おすすめの朝ごはんを3つ教えて。", "Write a short Python function that checks whether a string is a palindrome.", "夜空の星はなぜまたたくの？"):
-            b = json.dumps({"messages": [{"role": "user", "content": q}], "max_tokens": 400}).encode()
-            r = json.load(urllib.request.urlopen(urllib.request.Request(u + "/v1/chat/completions", b, {"Content-Type": "application/json"}), timeout=300))
-            say(f"{r['timings']['predicted_per_second']:.2f} tok/s {r['timings']['predicted_n']}語 [{q}] {(r['choices'][0]['message'].get('content') or '')[:120]!r}")
+            b = json.dumps({"messages": [{"role": "user", "content": q}], "max_tokens": 400, "seed": 1}).encode()
+            r = json.load(urllib.request.urlopen(urllib.request.Request(u + "/v1/chat/completions", b, {"Content-Type": "application/json"}), timeout=300)); k = r["timings"]; n, ms, dn, ok = k["predicted_n"], k["predicted_ms"], k.get("draft_n", 0), k.get("draft_n_accepted", 0); S = [x + y for x, y in zip(S, (n, ms, dn, ok))]
+            say(f"{k['predicted_per_second']:.2f} tok/s {n}語 (計算 {n - ok}回、1回 {ms / max(1, n - ok):.2f}ms、下書き {ok}/{dn}) [{q}] {(r['choices'][0]['message'].get('content') or '')[:100]!r}")
+        say(f"  合わせて {1e3 * S[0] / S[1]:.2f} tok/s、計算1回 {S[1] / max(1, S[0] - S[3]):.2f}ms、1回に進む語 {S[0] / max(1, S[0] - S[3]):.3f}、下書き {S[3]}/{S[2]}")
         say(f"  メモリの空き {mem()[0]:.1f}GB")
     finally:
         p.kill(); p.wait()
