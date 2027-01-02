@@ -137,8 +137,8 @@ def batch(M, enc, U3, gm, nt=64):
             e1 = float(((v - t).view(nt, -1, 32).abs() / (t.view(nt, -1, 32).abs().amax(-1, keepdim=True) / 127)).max()); bad += e1 > .6
             z, w = made(enc, f, R, B, gm)
             k = M.fn(f"_Z9mul_mat_qIL9ggml_type{TYPE[f]}ELi64ELb0EL9ggml_prec30ELb0ELb0EL14mmq_iter_order0EEvPKcS4_PKiS6_PK25ggml_cuda_mm_id_tile_specPvPfPKf11ggml_glu_opfSD_SD_5uint3iiiiiSF_SF_iiiSF_SF_iiiSF_SF_S0_")
-            M.ok(M.cu.cuFuncSetAttribute(k, 8, 46336)); dst, tmp, one = torch.empty((nt, R), device=DEV), torch.empty(64 * 256 * 128, device=DEV), U3(*fd(1))
-            go = M.prep(k, (R // 128, 1, 1), (32, 8, 1), 46336, [z, nul(0), y, nul(0), nul(0), dst, tmp, nul(0), 0, ctypes.c_float(0), nul(0), nul(0), U3(*fd(B)), R, nt, B, nt, R, one, one, 0, 0, 0, one, one, 0, 0, 0, one, U3(0, 0, 0), 0])
+            M.ok(M.cu.cuFuncSetAttribute(k, 8, 48384)); dst, tmp, one = torch.empty((nt, R), device=DEV), torch.empty(64 * 256 * 128, device=DEV), U3(*fd(1))
+            go = M.prep(k, (R // 128, 1, 1), (32, 8, 1), 48384, [z, nul(0), y, nul(0), nul(0), dst, tmp, nul(0), 0, ctypes.c_float(0), nul(0), nul(0), U3(*fd(B)), R, nt, B, nt, R, one, one, 0, 0, 0, one, one, 0, 0, 0, one, U3(0, 0, 0), 0])
             go(); torch.cuda.synchronize(); u = v @ w.T; e = float((dst - u).abs().max() / u.abs().max()); bad += e > 1e-2; tt = timing(go)
             say(f"まとめて {nt}語 {nm} {f}: 違い {e:.0e}、{tt:.3f}ms (1語 {tt / nt * 1e3:.1f}マイクロ秒)。回転 違い {e1:.2f} 目盛り、{tr * 1e3:.0f}マイクロ秒")
             del w, z, dst, tmp, y, u, v, d, go, g1; free()
