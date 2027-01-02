@@ -8,7 +8,8 @@ TR_EST=名前 を付けると、普段使う形 (0〜10層は部品しぼり) �
 TR_LORA=32 を付けると、TR_LORA_ON の重みの横に「直し役」(LoRA、入力を32個に縮めて出力へ広げる小さな重み) を足して、一緒に学習する。
 このときはモデルを書き出さず、best.pt と lora.npz (直し役だけ) を残す。
 TR_FINE=F190 を付けると、「清書」(muse-fine-F190.bin。CPU が大事な部品だけ直す分) が入った形のまま学習する。清書のほうも、行ごとの倍率だけをいっしょに学習して、muse-fine-<新しい名前>.bin に書き出す (TR_FINE_FIX=1 なら変えない)。
-TR_FRONT=e9 を付けると、学習しない 0〜10層は、CPU の部品しぼりと見積もり (est-e9.pt) の入った形で流す。"""
+TR_FRONT=e9 を付けると、学習しない 0〜10層は、CPU の部品しぼりと見積もり (est-e9.pt) の入った形で流す。
+「分け合い」のモデル (cpu.<層>.pt がある) なら、CPU が持つ部品の行ごとの倍率も、いっしょに学習する。"""
 import shutil
 from concurrent.futures import ThreadPoolExecutor
 from glimmer_core import *
@@ -29,6 +30,7 @@ LORA, LON = int(env("TR_LORA", "0")), env("TR_LORA_ON", "ffn_down,attn_output").
 LMUL = float(env("TR_LORA_LR", "10"))  # 直し役の歩幅は、倍率の何倍か
 FINE, FRONT = env("TR_FINE", ""), env("TR_FRONT", "")
 CP = ("c_g", "c_u", "c_d", "c_e")  # 「清書」の行ごとの倍率 (gate、up、down、down の誤差)
+PP = ("p_g", "p_u", "p_d")  # 「分け合い」で CPU が持つ部品の、行ごとの倍率 (gate、up、down)
 SIZE = {}  # 直し役の大きさの目安: (層, 重み) → 入力と出力の大きさ
 AVG = float(env("TR_AVG", "0"))  # 0.95 なら、倍率そのものではなく、最近の約20歩をならした平均で確かめて、書き出す (1歩に文章4本なので、1歩ごとのゆれが大きい)
 EVERY = int(env("TR_EVERY", "10"))  # 何歩ごとに、選ぶ用の文章で確かめるか
@@ -187,8 +189,22 @@ def est(z, p):  # 学習した分を足した見積もり
     return {**q, "out": z["out"] * torch.exp(p["e_out"].to(DEV))}
 
 
-def layer(kind, x, g, w, p, z=None, part=None, fi=None):
-    """fi: 「清書」の中身。清書の分は、次の層の注意のあとで足すので、FFN の答えを (x, 清書の分) の2枚重ねにして返す"""
+class Part:
+    """「分け合い」で CPU が持つ部品の重み。回転した入力で使う"""
+
+    def __init__(self, f):
+        self.f = f; self.n = len(torch.load(f, map_location="cpu")["sel"])
+
+    def read(self):
+        return torch.load(self.f, map_location="cpu")
+
+    def get(self):
+        q = AHEAD.pop(self, None); c = q.result() if q else self.read(); f = lambda k: (c["q" + k].to(DEV).float() * c["s" + k].to(DEV)[:, None]).to(BF)
+        return {"g": f("g"), "u": f("u"), "d": (c["qd"].to(DEV).float() * c["od"].to(DEV)[:, None] * c["sd"].to(DEV)).to(BF)}
+
+
+def layer(kind, x, g, w, p, z=None, part=None, fi=None, cp=None):
+    """cp: 「分け合い」で CPU が持つ部品の重み。fi: 「清書」の中身。清書の分は、次の層の注意のあとで足すので、FFN の答えを (x, 清書の分) の2枚重ねにして返す"""
     N = lambda n: g[n] * torch.exp(p[n]) if n in p else g[n]
 
     def M(n, y):
@@ -218,7 +234,10 @@ def layer(kind, x, g, w, p, z=None, part=None, fi=None):
             from glimmer_fine import Clean, NOW
             a, u = M("ffn_gate", y), M("ffn_up", y); v = M("ffn_down", F.silu(a) * u); rr = torch.rsqrt((v ** 2).mean(-1, keepdim=True) + 1e-8); c = Clean.apply(y.view(-1, E), a.view(-1, NF), u.view(-1, NF), fi, *(p.get(k) for k in CP if "c_g" in p)).view(x.shape) * rr; x = x + v * rr * N("post_ffw_norm")
             return x + c if g["l"] == LAYERS - 1 or NOW else torch.stack((x, c))
-        return x + rms(M("ffn_down", F.silu(M("ffn_gate", y)) * M("ffn_up", y)), 1e-8) * N("post_ffw_norm")
+        v = M("ffn_down", F.silu(M("ffn_gate", y)) * M("ffn_up", y))
+        if cp is not None:
+            r = ((y * g["sg"][E]).view(*y.shape[:-1], -1, 128) @ g["had"]).view(y.shape); k = [torch.exp(p[a]) if a in p else 1 for a in PP]; v = v + Lin0.apply(F.silu(Lin0.apply(r, cp["g"]) * k[0]) * Lin0.apply(r, cp["u"]) * k[1] * k[2], cp["d"])
+        return x + rms(v, 1e-8) * N("post_ffw_norm")
     x, late = (x[0], x[1]) if x.dim() == 4 else (x, 0)
     B, T = x.shape[:2]
     X = rms(x) * N("attn_norm")
@@ -257,6 +276,9 @@ def main():
     for l in range(L0, LAYERS) if made else ():
         G_[l].update(rot={x for x in AT + FF if getattr(W[l, x], "rot", False)}, sg=re_.SG, had=lab.HAD)
     zero = lambda *s: torch.zeros(s, device=DEV)
+    CPU = {l: Part(A.dir / f"cpu.{l}.pt") for l in range(L0, LAYERS) if made and (A.dir / f"cpu.{l}.pt").exists()}; cpu = lambda l, kind: CPU[l].get() if kind == "ffn" and l in CPU else None
+    if CPU:
+        say(f"「分け合い」: {min(CPU)}〜{max(CPU)}層の部品のうち {CPU[max(CPU)].n}個は CPU の分です")
     sp = Sparse(SPARSE, OUT / f"est-{EST}.pt") if EST else None
     FL, fs = None, Sparse(SPARSE, OUT / f"est-{FRONT}.pt") if FRONT else None
     if FINE:
@@ -285,6 +307,8 @@ def main():
         for x in AT if kind == "att" else FF:
             if W[l, x] not in AHEAD:
                 AHEAD[W[l, x]] = POOL.submit(W[l, x].read)
+        if kind == "ffn" and l in CPU and CPU[l] not in AHEAD:
+            AHEAD[CPU[l]] = POOL.submit(CPU[l].read)
         if kind == "ffn" and sp and l in sp.l and ("sp", l) not in AHEAD:
             AHEAD["sp", l] = POOL.submit(sp.rows, l)
         if kind == "ffn" and FL and l in FL.t and ("fi", l) not in AHEAD:
@@ -307,6 +331,8 @@ def main():
         for l in FL.t:
             if l in P:
                 P[l].update({k: zero(FL.t[l][3]) for k in CP[:3]}); P[l].update({CP[3]: zero(FL.t[l][5])} if FL.t[l][5] else {})
+    for l in CPU:
+        P[l].update({k: zero(CPU[l].n) for k in PP})
     home = lambda n: "cpu" if n.startswith("e_") else DEV
     P["on"] = {"on": zero(E)}
     m1, m2 = ({l: {n: torch.zeros(v.shape) for n, v in q.items()} for l, q in P.items()} for _ in range(2))  # GPUメモリを空けるため、CPU に置く
@@ -351,12 +377,12 @@ def main():
         X = [x.to(DEV) for x in X]
         for l in range(L0, LAYERS):
             for kind, names, _ in PARTS:
-                w, z_, fi = {x: W[l, x].get(P[l].get("d_" + x)) for x in names}, slow(l) if kind == "ffn" else None, clean(l, kind)
+                w, z_, fi, cp = {x: W[l, x].get(P[l].get("d_" + x)) for x in names}, slow(l) if kind == "ffn" else None, clean(l, kind), cpu(l, kind)
                 ahead(l, kind, 1)
                 p = P[l] if z_ is None else {n: v.to(DEV) for n, v in P[l].items()}
                 for k in range(len(X)):
-                    X[k] = layer(kind, X[k].float(), G_[l], w, p, z_, D.ans(k), fi).to(BF)
-                del w, z_, p, fi
+                    X[k] = layer(kind, X[k].float(), G_[l], w, p, z_, D.ans(k), fi, cp).to(BF)
+                del w, z_, p, fi, cp
         free()
         o = O.to(DEV)
         r = score(D, X, T, on8, o, new=on * torch.exp(P["on"]["on"]), pos=pos)
@@ -419,10 +445,10 @@ def main():
             x, H = X[k].to(DEV).float(), []
             for l in range(L0, LAYERS):
                 for kind, names, _ in PARTS:
-                    w, z_, fi = {n: W[l, n].get(P[l].get("d_" + n)) for n in names}, slow(l) if kind == "ffn" else None, clean(l, kind)
+                    w, z_, fi, cp = {n: W[l, n].get(P[l].get("d_" + n)) for n in names}, slow(l) if kind == "ffn" else None, clean(l, kind), cpu(l, kind)
                     ahead(l, kind, 1)
-                    H.append(x.to(BF).cpu()); x = layer(kind, x, G_[l], w, P[l], z_, D.ans(k), fi)
-                    del w, z_, fi
+                    H.append(x.to(BF).cpu()); x = layer(kind, x, G_[l], w, P[l], z_, D.ans(k), fi, cp)
+                    del w, z_, fi, cp
             pt = torch.arange(L, device=DEV)[None]
             mk = (pt >= torch.as_tensor(D.p[idx], device=DEV)[:, None] - 1) & (pt < torch.as_tensor(D.n[idx], device=DEV)[:, None] - 1)
             xs, ts, n = x[mk], T[k].to(DEV)[mk], int(mk.sum())
@@ -442,16 +468,16 @@ def main():
             for l in reversed(range(L0, LAYERS)):
                 g_[l] = {}
                 for kind, names, own in reversed(PARTS):
-                    w, z_, fi = {n_: W[l, n_].get(P[l].get("d_" + n_)) for n_ in names}, slow(l) if kind == "ffn" else None, clean(l, kind)
+                    w, z_, fi, cp = {n_: W[l, n_].get(P[l].get("d_" + n_)) for n_ in names}, slow(l) if kind == "ffn" else None, clean(l, kind), cpu(l, kind)
                     ahead(l, kind, -1)
-                    ks = [k_ for k_ in list(own) + [a_ + n_ for a_ in ("s_", "d_", "la_", "lb_") for n_ in names] + (["e_P", "e_M", "e_con", "e_out"] if z_ else []) + (list(CP) if fi else []) if k_ in P[l]]
+                    ks = [k_ for k_ in list(own) + [a_ + n_ for a_ in ("s_", "d_", "la_", "lb_") for n_ in names] + (["e_P", "e_M", "e_con", "e_out"] if z_ else []) + (list(CP) if fi else []) + (list(PP) if cp else []) if k_ in P[l]]
                     with torch.enable_grad():
                         x1 = H.pop().to(DEV).float().requires_grad_()
                         p = {k_: P[l][k_].to(DEV).detach().requires_grad_() for k_ in ks}
-                        y = layer(kind, x1, G_[l], w, p, z_, D.ans(k), fi)
+                        y = layer(kind, x1, G_[l], w, p, z_, D.ans(k), fi, cp)
                     a = torch.autograd.grad(y, [x1] + [p[k_] for k_ in ks], gx)
                     gx = a[0]; g_[l].update(zip(ks, (v.cpu() for v in a[1:])))
-                    del w, y, a, x1, p, z_, fi
+                    del w, y, a, x1, p, z_, fi, cp
             st["step"] += 1
             c = st["step"]
             st["adam"] += 1
@@ -525,6 +551,8 @@ def main():
                 else:
                     q["s"] = [(o_, s_ * k[k.shape[0] - s_.shape[0]:, k.shape[1] - s_.shape[1]:]) for o_, s_ in q["s"]]
             save(q, DIR / n_)
+        for l in CPU:
+            c, k = CPU[l].read(), [P[l][a].cpu().exp() for a in PP]; c["sg"], c["su"], c["ru"], c["sd"], c["nd"] = c["sg"] * k[0], c["su"] * k[1], c["ru"] * k[1], c["sd"] * k[2], c["nd"] * k[2]; save(c, DIR / f"cpu.{l}.pt")
         say(f"できました: {DIR.name}"); return
     o = G / f"Muse-Glimmer-1.5-30B-TR-{NAME}.gguf"
     say("新しいモデルを書き出しています (約8GB)")

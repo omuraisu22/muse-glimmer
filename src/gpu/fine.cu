@@ -137,3 +137,31 @@ extern "C" __global__ void fn_mid(const float * x, float * dst, const int64_t sx
     for (int g = 0; g < 2; ++g) o[t + 832*g] = make_float4(z*v[g].x*k[g].x + b[g].x, z*v[g].y*k[g].y + b[g].y, z*v[g].z*k[g].z + b[g].z, z*v[g].w*k[g].w + b[g].w);
     if (!t) { rr[row] = z; if (!row) *st += 1; }
 }
+// ---- 「分け合い」(src/part): FFN の部品の一部を CPU が受け持つ。入力は fn_in か fn_tap で渡す。CPU の答えは、FFN の出口の正規化の前に足す
+// 仕事の番号は st[0] + 1。全部の語の組が足し終わったら (st[1] で数える)、番号を 1 進める
+#define PT_WAIT(row0) do { const clock_t c0 = clock(); ok = 1; uint32_t n = 0; for (; (int32_t) (*done - seq) < 0; ++n) { if (n >= limit) { ok = 0; break; } __nanosleep(300); } __threadfence_system(); if (row0) { st[2] += n ? (uint32_t) (clock() - c0) >> 8 : 0u; st[3] += n > 0; hs[0] = st[2]; hs[1] = st[3]; if (!ok) hs[2] = seq; } } while (0)
+#define PT_NEXT(nb) do { __syncthreads(); if (!threadIdx.x && atomicAdd(st + 1, 1u) == (uint32_t) (nb) - 1) { st[1] = 0; __threadfence(); st[0] = seq; __threadfence(); } } while (0)
+struct pt_mid_ { const float * x; float * dst; const float * mul, * add, * host; const volatile uint32_t * done; uint32_t * st, * hs; int64_t sx, sa; float eps; uint32_t limit; };
+extern "C" __global__ void pt_mid(const pt_mid_ P) {  // (語数) × 832。CPU の答えを足す ＋ 正規化 ＋ 足し算 (ggml の rms_norm_f32)
+    __shared__ float sh[26]; __shared__ int ok; const int t = threadIdx.x, row = blockIdx.x; uint32_t * st = P.st, * hs = P.hs; const volatile uint32_t * done = P.done; const uint32_t seq = st[0] + 1, limit = P.limit; if (!t) PT_WAIT(!row); __syncthreads();
+    const float4 * p = (const float4 *) (P.x + row*P.sx), * h = (const float4 *) (P.host + (size_t) row*6656), * m = (const float4 *) P.mul, * a = (const float4 *) (P.add + row*P.sa); float4 * o = (float4 *) (P.dst + (size_t) row*6656), v[2], k[2], b[2], c[2]; const float z_ = ok ? 1.0f : 0.0f;
+#pragma unroll
+    for (int g = 0; g < 2; ++g) { const int i = t + 832*g; v[g] = p[i]; c[g] = h[i]; k[g] = m[i]; b[g] = a[i]; }
+    float s = 0.0f;
+#pragma unroll
+    for (int g = 0; g < 2; ++g) { v[g].x += z_*c[g].x; v[g].y += z_*c[g].y; v[g].z += z_*c[g].z; v[g].w += z_*c[g].w; s += v[g].x*v[g].x + v[g].y*v[g].y + v[g].z*v[g].z + v[g].w*v[g].w; }
+#pragma unroll
+    for (int j = 1; j < 32; j <<= 1) s += __shfl_xor_sync(0xffffffffu, s, j);
+    if (!(t & 31)) sh[t >> 5] = s; __syncthreads(); s = 0.0f;
+#pragma unroll
+    for (int i = 0; i < 26; ++i) s += sh[i];
+    const float z = rsqrtf(s/6656.0f + P.eps);
+#pragma unroll
+    for (int g = 0; g < 2; ++g) o[t + 832*g] = make_float4(z*v[g].x*k[g].x + b[g].x, z*v[g].y*k[g].y + b[g].y, z*v[g].z*k[g].z + b[g].z, z*v[g].w*k[g].w + b[g].w);
+    PT_NEXT(gridDim.x);
+}
+extern "C" __global__ void pt_add(float * x, const float * host, const volatile uint32_t * done, const int64_t sx, uint32_t * st, uint32_t * hs, const uint32_t limit) {  // (26, 語数) × 256
+    __shared__ int ok; const uint32_t seq = st[0] + 1; const int i0 = 256*blockIdx.x + threadIdx.x; if (!threadIdx.x) PT_WAIT(!blockIdx.x && !blockIdx.y); __syncthreads();
+    if (ok) x[blockIdx.y*sx + i0] += host[(size_t) blockIdx.y*6656 + i0];
+    PT_NEXT(gridDim.x*gridDim.y);
+}

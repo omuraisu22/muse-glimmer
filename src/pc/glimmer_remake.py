@@ -6,7 +6,8 @@
 途中で止めても、次に起動すると、できている重みを使って続きから始まる。できた重みは glimmer/v2/名前/ に置く。最後に、元のモデルとのずれを測る。
 TR_GRAD=g1: FFN の行ごとの「答えへの効き方」(glimmer_grad.py) を、行の重さ (TR_ROW 乗) と、手がかりの単語の重さ (TR_TOK 乗) に使う。
 TR_TOKENS=220000: 手がかりに、学習用の文章をこの語数だけ足す。TR_FRESH=1: 学習した正規化の倍率も使わず、元のものに戻す。
-計画の bit に "t24" と書くと、部品を大事な順に並べ、全部を 1.5625bit にして、大事な 24×256個だけ2枚目を重ねる。"""
+計画の bit に "t24" と書くと、部品を大事な順に並べ、全部を 1.5625bit にして、大事な 24×256個だけ2枚目を重ねる。
+TR_SPLIT=split-V200.npz: 「分け合い」。層ごとに、書いてある部品 (FFN の 19,968個のうちの一部) は CPU が 4bit で持ち (cpu.<層>.pt)、GPU の重みは残りの部品だけにする (行や列が少ない)。計算は src/part。"""
 from concurrent.futures import ThreadPoolExecutor
 from glimmer_core import *
 from glimmer_eval import find, load
@@ -14,6 +15,7 @@ from glimmer_lab import Mod, had, rot_h
 import glimmer_lab as lab
 import glimmer_make as gm
 from glimmer_ora import hadamard
+from glimmer_est import q4
 
 NAME, BASE = env("TR_NAME", "V160"), env("TR_BASE", "V141")
 DIR, RES = OUT / NAME, ROOT / "loop" / "remake-result.json"
@@ -28,6 +30,7 @@ SEED = env("TR_SEED", "")  # 前に作ったフォルダ。同じ bit の重み�
 KQ = {"q2_K": 10, "q3_K": 11}  # CPU で計算する層の FFN (回転しない)
 ROTF = env("TR_ROTF", "") == "1"  # FFN と k・v も、入力側を回転してから圧縮する (GPU では、入力を int8 にするときに一緒に回転する)
 GRAD, ROW, TOKW, MORE = env("TR_GRAD", ""), float(env("TR_ROW", "1")), float(env("TR_TOK", "0.5")), int(env("TR_TOKENS", "0"))
+SPLIT = env("TR_SPLIT", "")
 RD = tuple(float(v) for v in env("TR_RIDGE", "0.1,0.2").split(","))  # down の、ならし方
 
 
@@ -151,7 +154,13 @@ def kq(w, t, imp):  # ふつうの 2〜5bit (ggml)。行を分けて、CPU の�
     return b
 
 
-SG = {}
+class Signs(dict):
+    def __missing__(self, n):  # 分け合いのとき、down の入力は GPU の部品の分だけ。19,968個ぶんの符号を前から使う
+        assert 8192 < n < NF and n % 256 == 0, n
+        return self[NF][:n]
+
+
+SG = Signs()
 
 
 def signs():
@@ -182,6 +191,44 @@ def reopen(enc, f, raw=False):
     return w.to(BF)
 
 
+def part_w(c, x):
+    """CPU が持つ部品の 4bit の行 → ふつうの向きの重み (gate と up は 部品×E、down は E×部品)"""
+    if x == "ffn_down":
+        return (c["qd"].to(DEV).float() * c["od"].to(DEV)[:, None] * c["sd"].to(DEV)).to(BF)
+    k = "g" if x == "ffn_gate" else "u"; return (had(c["q" + k].to(DEV).float() * c["s" + k].to(DEV)[:, None], 1) * SG[E]).to(BF)
+
+
+def merge(x, w, gi, c):
+    """GPU の分 (w、部品の番号 gi) と CPU の分 (c) を、19,968個の並びに戻す。c が None なら、CPU の分は 0"""
+    o = torch.zeros((E, NF) if x == "ffn_down" else (NF, E), dtype=BF, device=DEV); d = int(x == "ffn_down"); o.index_copy_(d, gi.to(DEV).long(), w.to(BF))
+    return o if c is None else o.index_copy_(d, c["sel"].to(DEV).long(), part_w(c, x))
+
+
+def part_make(l, T8, g, ci, gi, w, moment, yf, XC):
+    """CPU が持つ部品 ci の 4bit の行を作る。w: gate と up (CPU の分は 0) と、決まった GPU の down (まだなら None)。2回に分けて呼ぶ: gate と up → (GPU の down) → down"""
+    nm = lambda x: f"blk.{l}.{x}.weight"
+    if "ffn_down" not in w:
+        h = moment(E, lambda x, u: [yf(x, u)], ("ffn_gate", "ffn_up")); rot_h(h, SG[E]); c = {"sel": ci.cpu().int()}
+        for x, k in (("ffn_gate", "g"), ("ffn_up", "u")):
+            c["q" + k], c["s" + k] = (v.cpu() for v in q4(had(T8.w(nm(x))[ci].float() * SG[E], 1), h))
+        ys = []; r = np.random.default_rng(l)  # 入力の int8 の目盛り
+        for D, X in XC:
+            for k in r.permutation(len(X))[:12]:
+                ys.append(yf(X[k].to(DEV), D.use(k))[::5].float().cpu())
+        y = torch.cat(ys)[:24000].to(DEV); t = had(y * SG[E], 1).abs().view(-1); c["dy"] = float(torch.quantile(t[::max(1, t.numel() // 4000000)], .99999)) / 120; del t; c["ru"] = (lin(y, part_w(c, "ffn_up")) ** 2).mean(0).sqrt().cpu(); return c
+    c = w["cpu"]; n = len(ci); H = torch.zeros((NF, n), device=DEV); m = 0; rs = []
+    for D, X in XC:
+        for k in range(len(X)):
+            for y in yf(X[k].to(DEV), D.use(k)).split(4096):
+                h = mid(y, w); H.addmm_(h.T, h[:, ci]); m += len(y); rs.append(rms_(lin(h[::16], w["ffn_down"])))
+    H /= m; D8 = T8.w(nm("ffn_down")).float(); er = w["ffn_down"][:, gi].float() - D8[:, gi]; A = H[ci]; dg = A.diagonal().mean(); W = D8[:, ci] - torch.cholesky_solve((er @ H[gi]).T, torch.linalg.cholesky(A + .1 * dg * torch.eye(n, device=DEV))).T  # GPU の分の誤差のうち、CPU の部品の動きで打ち消せる分
+    sd = (W ** 2).mean(0).sqrt().clamp_min(1e-20); q, od = q4(W / sd, A * sd[:, None] * sd); pn = g["post_ffw_norm"]; c.update(qd=q.cpu(), sd=sd.cpu(), od=od.cpu()); c["nd"] = ((part_w(c, "ffn_down").float() * pn[:, None]).norm(dim=0) / pn.norm() / torch.cat(rs).median()).cpu(); return c
+
+
+def rms_(x):
+    return (x ** 2).mean(-1).sqrt()
+
+
 class Patched(Gguf):
     """作り直した重みのフォルダ (glimmer/v2/名前) を、ふつうのモデルと同じように読む。フォルダにない重みは、もとのモデル (meta.json の base) のもの"""
 
@@ -193,7 +240,10 @@ class Patched(Gguf):
 
     def w(self, nm):
         if nm in self.take:
-            return reopen(self.enc, self.dir / nm)
+            q = torch.load(self.dir / nm, map_location="cpu"); w = reopen(self.enc, q)
+            if q.get("part") is not None:  # 分け合い。CPU の分もいっしょにして、ふつうの形で返す
+                l, x = nm.split(".")[1:3]; w = merge(x, w, q["part"], torch.load(self.dir / f"cpu.{l}.pt", map_location="cpu"))
+            return w
         if nm in self.no:
             return self.no[nm]
         if self.src is not None and (nm == "output_norm.weight" or nm.split(".")[-2] in NORM):  # 学習する前の倍率に戻す
@@ -223,6 +273,7 @@ def main():
         cals += mix(MORE, 1, tiny)
     nc = len(cals); sets = [val, ev, *cals]
     pos = np.full(1 << 18, -1, np.int64); pos[keep] = np.arange(len(keep)); fresh = env("TR_FRESH", "") == "1"  # 学習した正規化の倍率を使わず、元のものに戻す
+    sp = {int(k): torch.from_numpy(v.astype(np.int64)).sort()[0].to(DEV) for k, v in np.load(ROOT / "loop" / SPLIT).items()} if SPLIT else {}
     todo = [n for n, r in PL.items() if r != "keep"]; meta = {"base": BASE, "fresh": fresh, "plan": env("TR_PLAN", "v160-plan.json")}
     sm = json.loads((OUT / SEED / "meta.json").read_text(encoding="utf-8")) if SEED else {}; NO = {}
     if sm.get("norm"):  # 学習した正規化の倍率
@@ -233,6 +284,8 @@ def main():
     if SEED:
         sd = OUT / SEED; old = json.loads((ROOT / "loop" / sm["plan"]).read_text()); n = 0
         for x, r in PL.items():
+            if int(x.split(".")[1]) in sp and ".ffn_" in x:  # 分け合いの層の FFN は、全部作り直す
+                continue
             if r != "keep" and old.get(x) == r and (sd / x).exists() and not (DIR / x).exists() and (r not in (3.0625, 3.125) or torch.load(sd / x, map_location="cpu").get("joint")):
                 try:
                     os.link(sd / x, DIR / x)
@@ -253,8 +306,12 @@ def main():
         g.update({x: NO[n_(x)] for x in NORM if n_(x) in NO})
         rate = lambda x: PL.get(n_(x), "keep"); msg = []; num = lambda r: 1.5625 if isinstance(r, str) else r
 
+        ci = sp.get(l); gi = None if ci is None else torch.ones(NF, dtype=torch.bool, device=DEV).index_fill_(0, ci, False).nonzero()[:, 0]
+
         def done(x):
-            return reopen(enc, DIR / n_(x)) if (DIR / n_(x)).exists() else None
+            if not (DIR / n_(x)).exists():
+                return None
+            v = reopen(enc, DIR / n_(x)); return merge(x, v, gi, None) if gi is not None and x in FF else v
 
         def tokw(xs, D, k):  # 手がかりの単語の重さ (答えによく効く単語を重く)。集めてあるのは、はじめの 123本だけ
             if GR is None or not TOKW or D is not cal or (l, xs[0]) not in GR["tok"]:
@@ -327,6 +384,8 @@ def main():
                 r = rate(x); top = int(r[1:]) if isinstance(r, str) else 0; rs = (1.5, 1.5) if top else ST[r]; down = x == "ffn_down"
                 if fc is None:
                     h = moment(C, get, xs)
+                    if down and gi is not None:  # h は逆順
+                        o_ = NF - 1 - gi.flip(0); h = h[o_]; free(); h = h[:, o_].contiguous(); free()
                     if down:
                         h = gm.ridge(h, *RD)
                         if order is not None:  # h は逆順なので、逆順の中での場所に直す
@@ -334,7 +393,7 @@ def main():
                     else:
                         h = gm.power(h, GF)
                     if ROTF:  # 逆順をいったん戻してから回転する
-                        h = h.flip(0, 1).contiguous(); free(); rot_h(h, SG[C]); h = h.flip(0, 1).contiguous(); free()
+                        h = h.flip(0, 1).contiguous(); free(); rot_h(h, SG[len(h)]); h = h.flip(0, 1).contiguous(); free()
                     hc = h.cpu() if down and SWEEP > 1 else None; h = [h]; fc = gm.Fac(h); free()
                 q, c = T8.w(n_(x)).float(), CA.get(l, {}); f_ = CARRY[num(r)]
                 if f_ and "d_" + x in c:
@@ -342,12 +401,14 @@ def main():
                 wt = WT.get(x)
                 if order is not None:
                     q = (q[:, order] if down else q[order]).contiguous(); wt = wt if down or wt is None else wt[order]; free()
-                q = had(q * SG[C], 1) if ROTF else q
+                if gi is not None:
+                    q = (q[:, gi] if down else q[gi]).contiguous(); wt = wt if down or wt is None else wt[gi]; free()
+                C_ = q.shape[1]; q = had(q * SG[C_], 1) if ROTF else q
                 parts, q = enc.encode(q, fc, rs, wt=wt, top=top, H=hc) if down or not top else rows_(enc, q, fc, rs, wt, top)
-                put_(n_(x), parts, rs, ROTF, [C, len(q)], order=None if order is None else order.cpu().int()); q = had(q, 1) * SG[C] if ROTF else q
+                put_(n_(x), parts, rs, ROTF, [C_, len(q)], order=None if order is None else order.cpu().int(), **({} if gi is None else {"part": gi.cpu().int()})); q = had(q, 1) * SG[C_] if ROTF else q
                 if order is not None:
                     b = order.argsort(); q = q[:, b] if down else q[b]
-                w[x] = q.to(BF); del parts, q; free()
+                w[x] = q.to(BF) if gi is None else merge(x, q, gi, None); del parts, q; free()
         for x in FF:  # CPU で計算する層
             if rate(x) in KQ:
                 w[x] = done(x)
@@ -358,7 +419,17 @@ def main():
                             for y in yf(X[k].to(DEV), D.use(k)).split(4096):
                                 im += ((mid(y, w) if x == "ffn_down" else y) ** 2).sum(0); n += len(y)
                     q = dict(ggml=torch.from_numpy(kq(T8.w(n_(x)).float(), KQ[rate(x)], im / n)), t=KQ[rate(x)], d=T8.t[n_(x)][0][:2], rot=False); save(q, DIR / n_(x)); w[x] = reopen(enc, q)
-        plain(("ffn_gate", "ffn_up"), E, lambda x, u: [yf(x, u)]); plain(("ffn_down",), NF, lambda x, u: (mid(y, w).flip(1) for y in yf(x, u).split(4096)))
+        plain(("ffn_gate", "ffn_up"), E, lambda x, u: [yf(x, u)])
+        if gi is not None:
+            fc_ = DIR / f"cpu.{l}.pt"; c = torch.load(fc_, map_location="cpu") if fc_.exists() else part_make(l, T8, g, ci, gi, w, moment, yf, XC)
+            for x in FF[:2]:
+                w[x].index_copy_(0, ci, part_w(c, x))
+            free()
+        plain(("ffn_down",), NF, lambda x, u: (mid(y, w).flip(1) for y in yf(x, u).split(4096)))
+        if gi is not None:
+            if "qd" not in c:
+                c = part_make(l, T8, g, ci, gi, {**w, "cpu": c}, moment, yf, XC); save(c, fc_)
+            w["ffn_down"].index_copy_(1, ci, part_w(c, "ffn_down")); del c; free()
         for X in S:
             for k in range(len(X)):
                 X[k] = ffn(X[k].to(DEV).float(), g, w).to(BF).to("cpu")

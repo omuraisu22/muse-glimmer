@@ -1,0 +1,167 @@
+#include "part.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+#include <stdatomic.h>
+#include <immintrin.h>
+#include <time.h>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <sys/mman.h>
+#endif
+pt_model PM;
+static size_t up_(size_t x) { return (x + 4095) & ~(size_t) 4095; }
+void * pt_grab(size_t n) {
+#ifdef _WIN32
+    uint8_t * p = (uint8_t *) VirtualAlloc(0, n, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE); SIZE_T lo = 0, hi = 0; if (!p) return 0;
+    GetProcessWorkingSetSize(GetCurrentProcess(), &lo, &hi); SetProcessWorkingSetSize(GetCurrentProcess(), lo + n + ((SIZE_T) 16 << 20), hi + n + ((SIZE_T) 32 << 20)); if (!VirtualLock(p, n)) fprintf(stderr, "muse-part: %zu MB を固定できませんでした\n", n >> 20);
+    return p;
+#else
+    void * p = mmap(0, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0); return p == MAP_FAILED ? 0 : p;
+#endif
+}
+// ファイル: 見出し 4096 バイト (MUSEPRT1, u32 層の数・E・F・はじめの層、48バイト × 層 {u32 層, nc; f32 dy, cut; u64 場所})。層の中: sg su sd bu bd (float、nc 個ずつ)、od (E 個)、4096 の倍数から gate・up・down の行 (それぞれ 4096 の倍数から)
+static size_t o_g(size_t n) { return up_((5*n + PT_E)*4); }
+static size_t o_r(size_t n) { return up_(n*PT_RB); }
+int pt_open(const char * path) {
+    FILE * f = fopen(path, "rb"); uint8_t h[4096]; uint32_t v[4]; if (!f) return 0;
+    if (fread(h, 1, 4096, f) != 4096 || memcmp(h, "MUSEPRT1", 8)) { fclose(f); return 0; } memcpy(v, h + 8, 16); if (v[0] > 52 || v[1] != PT_E || v[2] != PT_F) { fclose(f); return 0; }
+    PM.first = (int) v[3];
+    for (uint32_t i = 0; i < v[0]; i++) {
+        struct { uint32_t l, n; float dy, cut; uint64_t at; uint32_t no[6]; } r; memcpy(&r, h + 64 + 48*i, 48); if (r.l >= 64 || r.n > PT_F || r.n % 64) { fclose(f); return 0; }
+        const size_t n = r.n, step = o_g(n) + 3*o_r(n); uint8_t * p = (uint8_t *) pt_grab(step); if (!p) { fclose(f); return 0; }
+#ifdef _WIN32
+        _fseeki64(f, (long long) r.at, SEEK_SET);
+#else
+        fseeko(f, (off_t) r.at, SEEK_SET);
+#endif
+        for (size_t g = 0; g < step; ) { const size_t want = step - g < ((size_t) 1 << 26) ? step - g : (size_t) 1 << 26, k = fread(p + g, 1, want, f); if (!k) { fclose(f); return 0; } g += k; }
+        const int l = (int) r.l; const float * s = (const float *) p; PM.sg[l] = s; PM.su[l] = s + n; PM.sd[l] = s + 2*n; PM.bu[l] = s + 3*n; PM.bd[l] = s + 4*n; PM.od[l] = s + 5*n; PM.g[l] = p + o_g(n); PM.u[l] = PM.g[l] + o_r(n); PM.d[l] = PM.u[l] + o_r(n); PM.dy[l] = r.dy; PM.cut[l] = r.cut; PM.nc[l] = (int) n; PM.n++;
+    }
+    fclose(f); return PM.n;
+}
+
+#define DP _mm256_dpbusd_avx_epi32
+#define LD(p) _mm256_loadu_si256((const __m256i *) (p))
+static inline int hsum(__m256i a) { const __m128i s = _mm_add_epi32(_mm256_castsi256_si128(a), _mm256_extracti128_si256(a, 1)), t = _mm_add_epi32(s, _mm_shuffle_epi32(s, 0x4e)); return _mm_cvtsi128_si32(_mm_add_epi32(t, _mm_shuffle_epi32(t, 0xb1))); }
+// 4bit の行 (0〜15) と入力 (int8) の掛け算
+static inline int dot4(const uint8_t * w, const int8_t * y) {
+    const __m256i m = _mm256_set1_epi8(15); __m256i a = _mm256_setzero_si256(), b = a, c = a, d = a;
+    for (int i = 0; i < PT_E/128; i++, w += 64, y += 128) {
+        const __m256i p = LD(w), q = LD(w + 32);
+        a = DP(a, _mm256_and_si256(p, m), LD(y)); b = DP(b, _mm256_and_si256(_mm256_srli_epi16(p, 4), m), LD(y + 32)); c = DP(c, _mm256_and_si256(q, m), LD(y + 64)); d = DP(d, _mm256_and_si256(_mm256_srli_epi16(q, 4), m), LD(y + 96));
+    }
+    return hsum(_mm256_add_epi32(_mm256_add_epi32(a, b), _mm256_add_epi32(c, d)));
+}
+// 4語まとめて
+static inline void dot4x4(const uint8_t * w, const int8_t * y, int * o) {
+    const __m256i m = _mm256_set1_epi8(15); __m256i a[4], b[4]; for (int t = 0; t < 4; t++) a[t] = b[t] = _mm256_setzero_si256();
+    for (int i = 0; i < PT_E/128; i++, w += 64, y += 128) {
+        const __m256i p = LD(w), q = LD(w + 32), p0 = _mm256_and_si256(p, m), p1 = _mm256_and_si256(_mm256_srli_epi16(p, 4), m), q0 = _mm256_and_si256(q, m), q1 = _mm256_and_si256(_mm256_srli_epi16(q, 4), m);
+#pragma GCC unroll 4
+        for (int t = 0; t < 4; t++) { const int8_t * z = y + (size_t) t*PT_E; a[t] = DP(DP(a[t], p0, LD(z)), q0, LD(z + 64)); b[t] = DP(DP(b[t], p1, LD(z + 32)), q1, LD(z + 96)); }
+    }
+    for (int t = 0; t < 4; t++) o[t] = hsum(_mm256_add_epi32(a[t], b[t]));
+}
+static inline void dots(const uint8_t * w, const int8_t * y, int nt, int * o) { int t = 0; for (; t + 4 <= nt; t += 4) dot4x4(w, y + (size_t) t*PT_E, o + t); for (; t < nt; t++) o[t] = dot4(w, y + (size_t) t*PT_E); }
+// down の行 4本 × 倍率 (int8) を s16 に足す。s16 の並びは、32個ごとに [0-7 16-23][8-15 24-31]
+static inline void axpy4(const uint8_t * const * r, const int8_t * k, int16_t * s) {
+    const __m256i m = _mm256_set1_epi8(15), ma = _mm256_set1_epi16((short) ((uint8_t) k[0] | (uint16_t) (uint8_t) k[1] << 8)), mb = _mm256_set1_epi16((short) ((uint8_t) k[2] | (uint16_t) (uint8_t) k[3] << 8)); __m256i * o = (__m256i *) s;
+    for (int i = 0; i < PT_RB; i += 32, o += 4) {
+        const __m256i a = LD(r[0] + i), b = LD(r[1] + i), c = LD(r[2] + i), d = LD(r[3] + i);
+#define ST(j, x) do { const __m256i a_ = _mm256_and_si256(x(a), m), b_ = _mm256_and_si256(x(b), m), c_ = _mm256_and_si256(x(c), m), d_ = _mm256_and_si256(x(d), m); \
+        o[j] = _mm256_add_epi16(o[j], _mm256_add_epi16(_mm256_maddubs_epi16(_mm256_unpacklo_epi8(a_, b_), ma), _mm256_maddubs_epi16(_mm256_unpacklo_epi8(c_, d_), mb))); \
+        o[j + 1] = _mm256_add_epi16(o[j + 1], _mm256_add_epi16(_mm256_maddubs_epi16(_mm256_unpackhi_epi8(a_, b_), ma), _mm256_maddubs_epi16(_mm256_unpackhi_epi8(c_, d_), mb))); } while (0)
+#define LO_(x) (x)
+#define HI_(x) _mm256_srli_epi16(x, 4)
+        ST(0, LO_); ST(2, HI_);
+    }
+}
+static void flush16(int16_t * s, float S, int sum, float * acc) {
+    const __m256 k = _mm256_set1_ps(S), c = _mm256_set1_ps(-8.0f*S*(float) sum);
+    for (int i = 0; i < PT_E; i += 32) {
+        __m256i * o = (__m256i *) (s + i); const __m256i a = _mm256_permute2x128_si256(o[0], o[1], 0x20), b = _mm256_permute2x128_si256(o[0], o[1], 0x31); o[0] = o[1] = _mm256_setzero_si256();  // a: 0-15、b: 16-31
+#define AD(j, v) _mm256_storeu_ps(acc + i + 8*(j), _mm256_add_ps(_mm256_loadu_ps(acc + i + 8*(j)), _mm256_fmadd_ps(_mm256_cvtepi32_ps(_mm256_cvtepi16_epi32(v)), k, c)))
+        AD(0, _mm256_castsi256_si128(a)); AD(1, _mm256_extracti128_si256(a, 1)); AD(2, _mm256_castsi256_si128(b)); AD(3, _mm256_extracti128_si256(b, 1));
+    }
+}
+static inline float silu(float x) { return x/(1.0f + expf(-x)); }
+static inline void fetch(const uint8_t * p, int a, int b) { for (int k = a; k < b; k += 64) _mm_prefetch((const char *) p + k, _MM_HINT_T0); }
+#define CH 32  // 1回に取る部品の数の上限
+static double ST_[8]; static atomic_llong nu_, nd_;
+// 部品 p から n個 (CH 以下) を計算して、acc (語数 × E) に足す
+static void chunk(int l, int p, int n, int nt, const int8_t * y, const int * ys, float * acc) {
+    const float dy = PM.dy[l], cut = PM.cut[l], * sg = PM.sg[l] + p, * su = PM.su[l] + p, * sd = PM.sd[l] + p, * bu = PM.bu[l] + p, * bd = PM.bd[l] + p; const uint8_t * G = PM.g[l] + (size_t) p*PT_RB, * U = PM.u[l] + (size_t) p*PT_RB, * D = PM.d[l] + (size_t) p*PT_RB;
+    float h[CH][PT_NT]; int ix[CH], m = 0, o[PT_NT]; int16_t s[PT_E] __attribute__((aligned(64))); static const uint8_t mid[PT_RB] __attribute__((aligned(64)));
+    for (int j = 0; j < n; j++) {
+        dots(G + (size_t) j*PT_RB, y, nt, o); float mx = 0; for (int t = 0; t < nt; t++) { h[m][t] = silu(sg[j]*dy*(float) (o[t] - 8*ys[t])); mx = fmaxf(mx, fabsf(h[m][t])); }
+        if (mx*bu[j] >= cut) { ix[m++] = j; if (m <= 2) fetch(U + (size_t) j*PT_RB, 0, PT_RB); }
+    }
+    int q = 0; atomic_fetch_add_explicit(&nu_, m, memory_order_relaxed);
+    for (int i = 0; i < m; i++) {
+        const int j = ix[i]; if (i + 2 < m) fetch(U + (size_t) ix[i + 2]*PT_RB, 0, PT_RB);
+        dots(U + (size_t) j*PT_RB, y, nt, o); float mx = 0; for (int t = 0; t < nt; t++) { h[q][t] = h[i][t]*su[j]*dy*(float) (o[t] - 8*ys[t]); mx = fmaxf(mx, fabsf(h[q][t])); }
+        if (mx*bd[j] >= cut) { ix[q++] = j; if (q <= 4) fetch(D + (size_t) j*PT_RB, 0, PT_RB); }
+    }
+    atomic_fetch_add_explicit(&nd_, q, memory_order_relaxed); if (!q) return; for (int i = 0; i < q; i++) for (int t = 0; t < nt; t++) h[i][t] *= sd[ix[i]];
+    memset(s, 0, sizeof s);
+    for (int t = 0; t < nt; t++) {
+        float mx = 0; for (int i = 0; i < q; i++) mx = fmaxf(mx, fabsf(h[i][t])); if (mx == 0) continue; const float S = mx/127.0f, iS = 127.0f/mx; int8_t k[CH + 3]; const uint8_t * r[CH + 3]; int z = 0;
+        for (int i = 0; i < q; i++) { const int v = (int) lrintf(h[i][t]*iS); if (v) { k[z] = (int8_t) v; r[z++] = D + (size_t) ix[i]*PT_RB; } } const int z0 = z; while (z & 3) { k[z] = 0; r[z++] = mid; } int sum = 0, ab = 0; (void) z0;
+        for (int i = 0; i < z; i += 4) {
+            const int a4 = abs(k[i]) + abs(k[i + 1]) + abs(k[i + 2]) + abs(k[i + 3]); if (ab + a4 > 2184) { flush16(s, S, sum, acc + (size_t) t*PT_E); sum = ab = 0; }  // 15 × 2184 < 32768
+            if (!t && i + 8 < z) { fetch(r[i + 4], 0, PT_RB); fetch(r[i + 5], 0, PT_RB); fetch(r[i + 6], 0, PT_RB); fetch(r[i + 7], 0, PT_RB); }
+            axpy4(r + i, k + i, s); ab += a4; sum += k[i] + k[i + 1] + k[i + 2] + k[i + 3];
+        }
+        flush16(s, S, sum, acc + (size_t) t*PT_E);
+    }
+}
+
+// ---- 仕事の列 (src/fine/fine.c と同じ決まり)。GPU が知らせを書いたら、手のあいたスレッドが集まって、部品を少しずつ取り、終わったら足し合わせる
+#define QN 64
+#define SL 26
+static struct { atomic_ullong cur, snext; char p0[48]; atomic_int got; char p1[60]; atomic_int sleft; atomic_uint who; double t0; char p2[48]; } Q[QN] __attribute__((aligned(64)));
+static atomic_uint q_out __attribute__((aligned(64))); static uint8_t * HO; static pt_bell * BE; static float * ACC[PT_TH];
+static double now_(void) {
+#ifdef _WIN32
+    static LARGE_INTEGER f; LARGE_INTEGER t; if (!f.QuadPart) QueryPerformanceFrequency(&f); QueryPerformanceCounter(&t); return 1e6*(double) t.QuadPart/(double) f.QuadPart;
+#else
+    struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec*1e6 + t.tv_nsec/1e3;
+#endif
+}
+static void ready(uint32_t n) { const int z = n % QN; atomic_store(&Q[z].got, 0); atomic_store(&Q[z].who, 0); atomic_store(&Q[z].snext, (unsigned long long) n << 32); atomic_store(&Q[z].cur, (unsigned long long) n << 32); atomic_store(&Q[z].sleft, SL); }
+void pt_stat(double * r) { memcpy(r, ST_, sizeof ST_); r[4] = (double) atomic_load(&nu_); r[5] = (double) atomic_load(&nd_); }
+void pt_start(uint8_t * host, pt_bell * bell) { HO = host; ready(1); atomic_store(&q_out, 0); BE = bell; }
+int pt_busy(void) { const uint32_t n = atomic_load_explicit(&q_out, memory_order_relaxed) + 1; return BE && BE[n % PT_BELL].seq == n; }
+static inline int take(atomic_ullong * c, uint32_t n, int lim, int lo, int hi, int div, int * sz) {
+    unsigned long long v = atomic_load_explicit(c, memory_order_relaxed);
+    for (;;) { const int p = (int) (uint32_t) v; if ((uint32_t) (v >> 32) != n || p >= lim) return -1; int k = (lim - p)/div & ~7; k = k < lo ? lo : k > hi ? hi : k; if (k > lim - p) k = lim - p; *sz = k; if (atomic_compare_exchange_weak_explicit(c, &v, v + (unsigned) k, memory_order_acq_rel, memory_order_relaxed)) return p; }
+}
+#define GONE (atomic_load_explicit(&q_out, memory_order_relaxed) + 1 != n)
+void pt_idle(int ith) {
+    if (!BE || ith < 0 || ith >= PT_TH) return;
+    const uint32_t n = atomic_load_explicit(&q_out, memory_order_acquire) + 1; const pt_bell * be = BE + n % PT_BELL; if (be->seq != n) return;  // GPU がまだここまで来ていない
+    const int z = n % QN; if (atomic_load_explicit(&Q[z].sleft, memory_order_relaxed) <= 0) return;
+    atomic_thread_fence(memory_order_acquire); const uint32_t job = be->job; const int l = job & 255, nt = job >> 8; if (l >= 64 || nt < 1 || nt > PT_NT || !PM.nc[l]) return;
+    const pt_lay L = pt_layout(nt); uint8_t * H = HO + (size_t) (l % PT_RG)*pt_layout(PT_NT).size; const volatile uint32_t * tag = (const volatile uint32_t *) (H + L.tag); const int8_t * y = (const int8_t *) (H + L.y); float * out = (float *) (H + L.out); const int N = PM.nc[l]; int mine = 0, sz, p, ys[PT_NT];
+    for (int i = 0; i < nt*26; i++) while (tag[i] != n) { if (GONE) return; _mm_pause(); }
+    atomic_thread_fence(memory_order_acquire);
+    while ((p = take(&Q[z].cur, n, N, 8, nt > 8 ? 16 : CH, 28, &sz)) >= 0) {
+        if (!mine) {
+            mine = 1; if (!p) Q[z].t0 = now_(); if (!ACC[ith]) ACC[ith] = (float *) pt_grab((size_t) PT_NT*PT_E*4);
+            memset(ACC[ith], 0, (size_t) nt*PT_E*4); atomic_fetch_or_explicit(&Q[z].who, 1u << ith, memory_order_release);
+            for (int t = 0; t < nt; t++) { __m256i s = _mm256_setzero_si256(); const __m256i o = _mm256_set1_epi8(1); for (int i = 0; i < PT_E; i += 32) s = DP(s, o, LD(y + (size_t) t*PT_E + i)); ys[t] = hsum(s); }
+        }
+        chunk(l, p, sz, nt, y, ys, ACC[ith]); atomic_fetch_add_explicit(&Q[z].got, sz, memory_order_acq_rel);
+    }
+    while (atomic_load_explicit(&Q[z].got, memory_order_acquire) < N) { if (GONE) return; _mm_pause(); }
+    const unsigned who = atomic_load_explicit(&Q[z].who, memory_order_acquire); const float * od = PM.od[l];
+    while ((p = take(&Q[z].snext, n, SL, 1, 1, 1 << 20, &sz)) >= 0) {
+        for (int t = 0; t < nt; t++) { __m256 a[32]; for (int i = 0; i < 32; i++) a[i] = _mm256_setzero_ps(); for (int w = 0; w < PT_TH; w++) if (who >> w & 1) { const float * c = ACC[w] + (size_t) t*PT_E + p*256; for (int i = 0; i < 32; i++) a[i] = _mm256_add_ps(a[i], _mm256_loadu_ps(c + 8*i)); } float * o = out + (size_t) t*PT_E + p*256; for (int i = 0; i < 32; i++) _mm256_storeu_ps(o + 8*i, _mm256_mul_ps(a[i], _mm256_loadu_ps(od + p*256 + 8*i))); }
+        if (atomic_fetch_sub_explicit(&Q[z].sleft, 1, memory_order_acq_rel) == 1) {
+            _mm_sfence(); *(volatile uint32_t *) (H + L.done) = n; const double us = now_() - Q[z].t0; ST_[0] += 1; ST_[1] += nt; ST_[2] += us; ST_[3] += _mm_popcnt_u32(who); if (nt == 1) { ST_[6] += 1; ST_[7] += us; } ready(n + 1); atomic_store_explicit(&q_out, n, memory_order_release);
+        }
+    }
+}

@@ -2,8 +2,9 @@
 """glimmer_remake.py (と、その学習 glimmer_learn.py) が作った重みのフォルダから、llama.cpp で読む GGUF を作る。
 2.06bit → IQ2_XXS の入れ物、1.56bit → IQ1_S の入れ物、3.06bit (2枚重ね) → IQ3_XXS の入れ物。中の並びは src/gpu/fast.cuh。k と v は Q4_K・Q5_K のまま。
 どれも入力側を回転してあるので、MUSE_TR_ALL=1 の DLL でしか動かない。フォルダにない重み (0〜10層の FFN など) は、もとのモデルから写す。
-TR_NAME=V161。できたもの: glimmer/Muse-Glimmer-1.5-30B-R-<名前>.gguf"""
-import hashlib
+TR_NAME=V161。できたもの: glimmer/Muse-Glimmer-1.5-30B-R-<名前>.gguf
+「分け合い」(glimmer_remake.py の TR_SPLIT) のモデルは、GPU の FFN の行や列が少ない。CPU の分は glimmer/llama-r/muse-part-<名前>.bin に書く (src/part/part.c が読む)。TR_ONLY=part なら、これだけを作り直す"""
+import hashlib, struct
 from glimmer_core import *
 from glimmer_remake import Patched, unpack2, SG
 import glimmer_make as gm
@@ -21,16 +22,36 @@ def body(q):
     return {1: 19, 2: 18}[len(P)], p15.pack(P, R, C // 256).cpu().numpy()
 
 
+def part(A, name):
+    """CPU が持つ部品 (cpu.<層>.pt) を、part.c が読む形 (MUSEPRT1) に書き出す"""
+    from glimmer_est import pack4
+    L = sorted(int(f.name.split(".")[1]) for f in A.dir.glob("cpu.*.pt"))
+    if not L:
+        return
+    o = G / "llama-r" / f"muse-part-{name}.bin"; head = bytearray(4096); struct.pack_into("<8s4I", head, 0, b"MUSEPRT1", len(L), E, NF, int(env("TR_GPU0", "11"))); at, eps, pad = 4096, float(env("TR_CUT", "1e-3")), lambda n: (n + 4095) // 4096 * 4096
+    with open(str(o) + ".part", "wb") as f:
+        f.write(head)
+        for i, l in enumerate(L):
+            c = torch.load(A.dir / f"cpu.{l}.pt", map_location="cpu"); n = len(c["sel"]); assert n % 64 == 0; struct.pack_into("<IIffQ", head, 64 + 48 * i, l, n, c["dy"], eps, at)
+            b = torch.cat((c["sg"], c["su"], c["sd"], c["ru"] * c["nd"] * 2.5, c["nd"], c["od"])).float().numpy().astype("<f4").tobytes(); b += b"\0" * (pad(len(b)) - len(b)); f.write(b); at += len(b)
+            for k in ("qg", "qu", "qd"):
+                q = c[k] if k != "qd" else c[k].T.contiguous(); b = pack4(q).numpy().tobytes(); assert len(b) == n * E // 2; b += b"\0" * (pad(len(b)) - len(b)); f.write(b); at += len(b)
+        f.seek(0); f.write(head)
+    os.replace(str(o) + ".part", o); say(f"できました: {o.name}  {at / 1e6:.0f}MB ({len(L)}層、CPU の部品 {n}個)")
+
+
 def main():
     begin()
-    name = env("TR_NAME", "V161"); T8 = Gguf(Q8); A = Patched(OUT / name, T8); base = Gguf(A.path); t0 = time.time()
+    name = env("TR_NAME", "V161"); T8 = Gguf(Q8); A = Patched(OUT / name, T8); base = Gguf(A.path); t0 = time.time(); part(A, name)
+    if env("TR_ONLY", "") == "part":
+        return
     sg = {n: hashlib.md5(bytes((SG[n] > 0).to(torch.uint8).cpu().tolist())).hexdigest()[:8] for n in (E, 4096, NF)}
     if sg != {6656: "f4664e62", 4096: "970e2434", 19968: "043a0441"}:  # src/gpu/rot-signs.h と同じ符号か
         raise RuntimeError(f"回転の符号が、GPU の計算と違います {sg}")
     T = {}  # 名前 → (型、大きさ)
     for nm, (d, t, _) in base.t.items():
         if nm in A.take:
-            q = torch.load(A.dir / nm, map_location="cpu"); t = q["t"] if "ggml" in q else {(2,): 16, (1.5,): 19, (1.5, 1.5): 18}[tuple(q["r"])]
+            q = torch.load(A.dir / nm, map_location="cpu"); t = q["t"] if "ggml" in q else {(2,): 16, (1.5,): 19, (1.5, 1.5): 18}[tuple(q["r"])]; d = list(q["d"]) if q.get("part") is not None else d
         T[nm] = (d, t, int(np.prod(d)) // TYPES[t][1] * TYPES[t][2])
     # 見出し: 設定はそのまま写し、重みの一覧だけ作り直す
     al = lambda n: (n + 31) // 32 * 32; info, at = b"", 0
