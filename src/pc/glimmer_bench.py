@@ -288,6 +288,8 @@ def bat():
             say(f"{k['predicted_per_second']:.2f} tok/s {n}語 (計算 {n - ok}回、1回 {ms / max(1, n - ok):.2f}ms、下書き {ok}/{dn}) [{q}] {(r['choices'][0]['message'].get('content') or '')[:100]!r}")
         say(f"  合わせて {1e3 * S[0] / S[1]:.2f} tok/s、計算1回 {S[1] / max(1, S[0] - S[3]):.2f}ms、1回に進む語 {S[0] / max(1, S[0] - S[3]):.3f}、下書き {S[3]}/{S[2]}")
         say(f"  メモリの空き {mem()[0]:.1f}GB")
+        if env("TR_LONG", "") == "1":  # 長い質問を読む速さ
+            x = (L.LOOP.parent / "glimmer_bench.py").read_text(encoding="utf-8")[:7000]; b = json.dumps({"messages": [{"role": "user", "content": x + "\n\nこのプログラムは何をするもの？ 1文で。"}], "max_tokens": 60, "seed": 1}).encode(); r = json.load(urllib.request.urlopen(urllib.request.Request(u + "/v1/chat/completions", b, {"Content-Type": "application/json"}), timeout=600)); k = r["timings"]; say(f"  長い質問: {k['prompt_n']}語を読むのに {k['prompt_ms'] / 1e3:.1f}秒 ({k['prompt_per_second']:.0f} tok/s)、そのあと {k['predicted_per_second']:.2f} tok/s {(r['choices'][0]['message'].get('content') or '')[:80]!r}")
         if smi:
             v = [[float(x) for x in r.split(",")] for r in f_.read_text().splitlines()[n0:-1] if r.count(",") == 5]; a = [sum(x) / len(v) for x in zip(*v)]; say(f"  GPU クロック {a[0]:.0f}MHz (メモリ {a[1]:.0f}MHz)、{a[2]:.0f}W、最高 {max(r[3] for r in v):.0f}度、メモリ {a[4]:.0f}/{a[5]:.0f}MB")
     finally:

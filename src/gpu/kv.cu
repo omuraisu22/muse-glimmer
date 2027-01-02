@@ -5,7 +5,8 @@
 #include "src/common-math.cuh"
 template <bool H5> static __device__ __forceinline__ void kv_mv(const uint8_t * __restrict__ x, const block_q8_1 * __restrict__ y, float * __restrict__ dst, const int bpr, const int sy, const int sd) {  // (16, 語数) × 832
     __shared__ float sh[16][26]; constexpr int SZ = H5 ? 176 : 144; const int t = threadIdx.x, lane = t & 31, w = t >> 5, b = lane >> 2, p = 8*(lane & 3), r0 = 16*blockIdx.x;
-    const block_q8_1 * yb = y + blockIdx.y*sy + 8*w + b; const uint2 yq = *(const uint2 *) (yb->qs + p); const float yd = __low2float(yb->ds), ys = (lane & 3) ? 0.0f : __high2float(yb->ds);
+    const block_q8_1 * yb = y + blockIdx.y*sy + 8*w + b; const uint32_t * yp = (const uint32_t *) (yb->qs + p); const uint2 yq = make_uint2(yp[0], yp[1]);  // 入れ物は 36バイトなので、8バイトの倍数にそろっていない
+    const float yd = __low2float(yb->ds), ys = (lane & 3) ? 0.0f : __high2float(yb->ds);
     for (int r = 0; r < 16; r += 4) {
         uint4 h[4]; uint2 q[4], e[4];
 #pragma unroll
