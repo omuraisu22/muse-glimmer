@@ -204,11 +204,16 @@ def merge(x, w, gi, c):
     return o if c is None else o.index_copy_(d, c["sel"].to(DEV).long(), part_w(c, x))
 
 
-def part_make(l, T8, g, ci, gi, w, moment, yf, XC):
+def part_make(l, T8, g, ci, gi, w, yf, XC):
     """CPU が持つ部品 ci の 4bit の行を作る。w: gate と up (CPU の分は 0) と、決まった GPU の down (まだなら None)。2回に分けて呼ぶ: gate と up → (GPU の down) → down"""
     nm = lambda x: f"blk.{l}.{x}.weight"
+    some = lambda X: range(0, len(X), 3 if len(X) > 9 else 1)  # 4bit は細かいので、手がかりは3分の1で足りる
     if "ffn_down" not in w:
-        h = moment(E, lambda x, u: [yf(x, u)], ("ffn_gate", "ffn_up")); rot_h(h, SG[E]); c = {"sel": ci.cpu().int()}
+        h, m = torch.zeros((E, E), device=DEV), 0; c = {"sel": ci.cpu().int()}
+        for D, X in XC:
+            for k in some(X):
+                y = yf(X[k].to(DEV), D.use(k)).float(); h.addmm_(y.T, y); m += len(y)
+        h /= m; rot_h(h, SG[E])
         for x, k in (("ffn_gate", "g"), ("ffn_up", "u")):
             c["q" + k], c["s" + k] = (v.cpu() for v in q4(had(T8.w(nm(x))[ci].float() * SG[E], 1), h))
         ys = []; r = np.random.default_rng(l)  # 入力の int8 の目盛り
@@ -218,7 +223,7 @@ def part_make(l, T8, g, ci, gi, w, moment, yf, XC):
         y = torch.cat(ys)[:24000].to(DEV); t = had(y * SG[E], 1).abs().view(-1); c["dy"] = float(torch.quantile(t[::max(1, t.numel() // 4000000)], .99999)) / 120; del t; c["ru"] = (lin(y, part_w(c, "ffn_up")) ** 2).mean(0).sqrt().cpu(); return c
     c = w["cpu"]; n = len(ci); H = torch.zeros((NF, n), device=DEV); m = 0; rs = []
     for D, X in XC:
-        for k in range(len(X)):
+        for k in some(X):
             for y in yf(X[k].to(DEV), D.use(k)).split(4096):
                 h = mid(y, w); H.addmm_(h.T, h[:, ci]); m += len(y); rs.append(rms_(lin(h[::16], w["ffn_down"])))
     H /= m; D8 = T8.w(nm("ffn_down")).float(); er = w["ffn_down"][:, gi].float() - D8[:, gi]; A = H[ci]; dg = A.diagonal().mean(); W = D8[:, ci] - torch.cholesky_solve((er @ H[gi]).T, torch.linalg.cholesky(A + .1 * dg * torch.eye(n, device=DEV))).T  # GPU の分の誤差のうち、CPU の部品の動きで打ち消せる分
@@ -421,14 +426,14 @@ def main():
                     q = dict(ggml=torch.from_numpy(kq(T8.w(n_(x)).float(), KQ[rate(x)], im / n)), t=KQ[rate(x)], d=T8.t[n_(x)][0][:2], rot=False); save(q, DIR / n_(x)); w[x] = reopen(enc, q)
         plain(("ffn_gate", "ffn_up"), E, lambda x, u: [yf(x, u)])
         if gi is not None:
-            fc_ = DIR / f"cpu.{l}.pt"; c = torch.load(fc_, map_location="cpu") if fc_.exists() else part_make(l, T8, g, ci, gi, w, moment, yf, XC)
+            fc_ = DIR / f"cpu.{l}.pt"; c = torch.load(fc_, map_location="cpu") if fc_.exists() else part_make(l, T8, g, ci, gi, w, yf, XC)
             for x in FF[:2]:
                 w[x].index_copy_(0, ci, part_w(c, x))
             free()
         plain(("ffn_down",), NF, lambda x, u: (mid(y, w).flip(1) for y in yf(x, u).split(4096)))
         if gi is not None:
             if "qd" not in c:
-                c = part_make(l, T8, g, ci, gi, {**w, "cpu": c}, moment, yf, XC); save(c, fc_)
+                c = part_make(l, T8, g, ci, gi, {**w, "cpu": c}, yf, XC); save(c, fc_)
             w["ffn_down"].index_copy_(1, ci, part_w(c, "ffn_down")); del c; free()
         for X in S:
             for k in range(len(X)):

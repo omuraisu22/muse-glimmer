@@ -27,3 +27,4 @@ void pt_idle(int ith);                                   // 手のあいたス�
 int pt_busy(void);                                       // 終わっていない仕事があるか
 void pt_stat(double * r);                                // 仕事の数、語数の合計、計算の時間の合計 (us)、手伝ったスレッドの合計、up を読んだ部品、down を読んだ部品、1語の仕事の数・時間
 void * pt_grab(size_t n);
+extern int pt_nap;                                       // 仕事がないとき、知らせを見張りながら眠る長さ (CPU の時計の数。0 なら眠らない)

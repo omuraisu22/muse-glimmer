@@ -191,7 +191,7 @@ static void part_setup(HMODULE m, void * mod, cu_get_t get) {
     const int n = bad ? 0 : pt_open(p); if (!n) { fprintf(stderr, "MUSE_PART: %s を読めません\n", p); fflush(stderr); ExitProcess(79); }
     void * h = 0, * u = 0; PRG = pt_layout(PT_NT).size; bad += !!alloc(&d_st, (size_t) 256) + !!host(&h, PRG * PT_RG, 2) + !!host(&u, (size_t) 4096, 2); if (!bad) bad += !!hdp(&po_d, h, 0) + !!hdp(&pb_d, u, 0) + !!mset(d_st, 0u, (size_t) 64);
     if (bad) { fprintf(stderr, "MUSE_PART: GPU のメモリが足りません\n"); fflush(stderr); ExitProcess(79); }
-    memset(h, 0, PRG * PT_RG); memset(u, 0, 4096); hs_ = (volatile uint32_t *) u + FN_HS/4; if (GetEnvironmentVariableA("MUSE_PART_THREADS", o, sizeof o)) fth = atoi(o); pt_start((uint8_t *) h, (pt_bell *) u); idle_ = pt_idle; busy_ = pt_busy;
+    memset(h, 0, PRG * PT_RG); memset(u, 0, 4096); hs_ = (volatile uint32_t *) u + FN_HS/4; if (GetEnvironmentVariableA("MUSE_PART_THREADS", o, sizeof o)) fth = atoi(o); if (GetEnvironmentVariableA("MUSE_PART_NAP", o, sizeof o)) pt_nap = atoi(o); pt_start((uint8_t *) h, (pt_bell *) u); idle_ = pt_idle; busy_ = pt_busy;
     HMODULE c = GetModuleHandleA("ggml-cpu-alderlake.dll"); void (*set)(void (*)(int), int (*)(void)) = c ? (void *) GetProcAddress(c, "muse_set_idle") : 0; if (set) set(hook, pt_busy);
     hev = CreateEventA(0, TRUE, FALSE, 0); for (int i = 0; i < NHELP; i++) CreateThread(0, 0, helper, (LPVOID) (intptr_t) i, 0, 0); HANDLE g = CreateThread(0, 0, guard, 0, 0, 0); if (g) SetThreadPriority(g, THREAD_PRIORITY_HIGHEST); CreateThread(0, 0, part_logger, 0, 0, 0);
     part = n; note("part %s%d layers\n", set ? "" : "(no idle hook) ", n);
@@ -270,6 +270,8 @@ static void setup(void) {
     }
     { char o[1024], m[16]; const DWORD z = GetEnvironmentVariableA("MUSE_TR_TRACE", o, sizeof o); if (z && z < sizeof o) { tleft = GetEnvironmentVariableA("MUSE_TR_TRACE_N", m, 16) ? atol(m) : 20000; tf = fopen(o, "w"); if (!tf) tleft = 0; } }
     { char o[1024], m[16]; const DWORD z = GetEnvironmentVariableA("MUSE_TR_PROF", o, sizeof o); if (z && z < sizeof o) { pfrom = GetEnvironmentVariableA("MUSE_TR_PROF_FROM", m, 16) ? atol(m) : 300000; pn_ = GetEnvironmentVariableA("MUSE_TR_PROF_N", m, 16) ? atol(m) : 20000; } }
+    { char o[16]; if (GetEnvironmentVariableA("MUSE_TR_EAT", o, 16)) {  // 調べもの用: GPU メモリをこれだけ (MiB) むだに取る。nvidia-smi の数字が頭打ちになるところが、使える上限
+        HMODULE m = GetModuleHandleA("nvcuda.dll"); int (__stdcall *al)() = (void *) GetProcAddress(m, "cuMemAlloc_v2"), (__stdcall *ms)() = (void *) GetProcAddress(m, "cuMemsetD32_v2"); int got = 0; for (int i = 0; i < atoi(o)/16; i++) { unsigned long long d = 0; if (al(&d, (size_t) 16 << 20)) break; ms(d, 0u, (size_t) 4 << 20); got += 16; } note("eat %s%d MiB\n", "", got); } }
     { char o[4]; if (GetEnvironmentVariableA("MUSE_TR_SKIP", o, 4)) { skip = atoi(o); note("skip %s%d\n", "", skip); } }
     MemoryBarrier(); state = s;
 }

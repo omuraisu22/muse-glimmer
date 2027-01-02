@@ -140,9 +140,13 @@ static inline int take(atomic_ullong * c, uint32_t n, int lim, int lo, int hi, i
     for (;;) { const int p = (int) (uint32_t) v; if ((uint32_t) (v >> 32) != n || p >= lim) return -1; int k = (lim - p)/div & ~7; k = k < lo ? lo : k > hi ? hi : k; if (k > lim - p) k = lim - p; *sz = k; if (atomic_compare_exchange_weak_explicit(c, &v, v + (unsigned) k, memory_order_acq_rel, memory_order_relaxed)) return p; }
 }
 #define GONE (atomic_load_explicit(&q_out, memory_order_relaxed) + 1 != n)
+// 仕事がないあいだ、知らせの場所を見張りながら、ほんの少し (約1.5us) 浅く眠る。空回りの電力を減らして、計算するときのクロックに回すため。CPU に命令 (WAITPKG) がなければ何もしない
+int pt_nap = 4000; static volatile uint64_t last_;  // last_: 最後の仕事が終わった時刻。会話が止まってしばらくしたら眠らない (ggml のスレッドが、数を数えて寝るのをじゃましないように)
+static int waitpkg(void) { static int w = -1; if (w < 0) { unsigned a = 7, b = 0, c = 0, d = 0; __asm__ volatile ("cpuid" : "+a"(a), "=b"(b), "+c"(c), "=d"(d)); w = c >> 5 & 1; } return w; }
+__attribute__((target("waitpkg"))) static void nap(const volatile uint32_t * p, uint32_t n) { if (pt_nap <= 0 || !waitpkg() || __rdtsc() - last_ > 200000000ull) return; _umonitor((void *) (uintptr_t) p); if (*p != n) _umwait(0, __rdtsc() + (unsigned) pt_nap); }
 void pt_idle(int ith) {
     if (!BE || ith < 0 || ith >= PT_TH) return;
-    const uint32_t n = atomic_load_explicit(&q_out, memory_order_acquire) + 1; const pt_bell * be = BE + n % PT_BELL; if (be->seq != n) return;  // GPU がまだここまで来ていない
+    const uint32_t n = atomic_load_explicit(&q_out, memory_order_acquire) + 1; const pt_bell * be = BE + n % PT_BELL; if (be->seq != n) { nap(&be->seq, n); return; }  // GPU がまだここまで来ていない
     const int z = n % QN; if (atomic_load_explicit(&Q[z].sleft, memory_order_relaxed) <= 0) return;
     atomic_thread_fence(memory_order_acquire); const uint32_t job = be->job; const int l = job & 255, nt = job >> 8; if (l >= 64 || nt < 1 || nt > PT_NT || !PM.nc[l]) return;
     const pt_lay L = pt_layout(nt); uint8_t * H = HO + (size_t) (l % PT_RG)*pt_layout(PT_NT).size; const volatile uint32_t * tag = (const volatile uint32_t *) (H + L.tag); const int8_t * y = (const int8_t *) (H + L.y); float * out = (float *) (H + L.out); const int N = PM.nc[l]; int mine = 0, sz, p, ys[PT_NT];
@@ -161,7 +165,7 @@ void pt_idle(int ith) {
     while ((p = take(&Q[z].snext, n, SL, 1, 1, 1 << 20, &sz)) >= 0) {
         for (int t = 0; t < nt; t++) { __m256 a[32]; for (int i = 0; i < 32; i++) a[i] = _mm256_setzero_ps(); for (int w = 0; w < PT_TH; w++) if (who >> w & 1) { const float * c = ACC[w] + (size_t) t*PT_E + p*256; for (int i = 0; i < 32; i++) a[i] = _mm256_add_ps(a[i], _mm256_loadu_ps(c + 8*i)); } float * o = out + (size_t) t*PT_E + p*256; for (int i = 0; i < 32; i++) _mm256_storeu_ps(o + 8*i, _mm256_mul_ps(a[i], _mm256_loadu_ps(od + p*256 + 8*i))); }
         if (atomic_fetch_sub_explicit(&Q[z].sleft, 1, memory_order_acq_rel) == 1) {
-            _mm_sfence(); *(volatile uint32_t *) (H + L.done) = n; const double us = now_() - Q[z].t0; ST_[0] += 1; ST_[1] += nt; ST_[2] += us; ST_[3] += _mm_popcnt_u32(who); if (nt == 1) { ST_[6] += 1; ST_[7] += us; } ready(n + 1); atomic_store_explicit(&q_out, n, memory_order_release);
+            _mm_sfence(); *(volatile uint32_t *) (H + L.done) = n; last_ = __rdtsc(); const double us = now_() - Q[z].t0; ST_[0] += 1; ST_[1] += nt; ST_[2] += us; ST_[3] += _mm_popcnt_u32(who); if (nt == 1) { ST_[6] += 1; ST_[7] += us; } ready(n + 1); atomic_store_explicit(&q_out, n, memory_order_release);
         }
     }
 }

@@ -252,6 +252,35 @@ def mem():
     m = M(); m.n = ctypes.sizeof(m); ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m)); return m.avail / 2**30, m.tot / 2**30
 
 
+class Clock:
+    """測定中の CPU のクロック (Windows の % Processor Performance、0.5秒ごと)。P コア (0〜11) と E コア (12〜19) に分けて、ふだんの速さに対する割合の平均を出す"""
+
+    def __init__(self):
+        import ctypes, threading
+        P, D = ctypes.c_void_p, ctypes.c_ulong; d = self.d = ctypes.windll.pdh; d.PdhAddEnglishCounterW.argtypes = [P, ctypes.c_wchar_p, P, ctypes.POINTER(P)]; d.PdhCollectQueryData.argtypes = [P]; d.PdhGetFormattedCounterValue.argtypes = [P, D, P, P]; d.PdhOpenQueryW.argtypes = [P, P, ctypes.POINTER(P)]
+        self.q, self.c, self.v, self.on, self.C = P(), [], [], True, ctypes; d.PdhOpenQueryW(None, None, ctypes.byref(self.q))
+        for i in range(os.cpu_count() or 1):
+            h = P()
+            if d.PdhAddEnglishCounterW(self.q, f"\\Processor Information(0,{i})\\% Processor Performance", None, ctypes.byref(h)) == 0:
+                self.c.append(h)
+        threading.Thread(target=self.run, daemon=True).start()
+
+    def run(self):
+        C = self.C
+
+        class V(C.Structure):
+            _fields_ = [("s", C.c_ulong), ("no", C.c_ulong), ("x", C.c_double)]
+        self.d.PdhCollectQueryData(self.q)
+        while self.on:
+            time.sleep(.5); self.d.PdhCollectQueryData(self.q); r = []
+            for h in self.c:
+                v = V(); r.append(v.x if self.d.PdhGetFormattedCounterValue(h, 0x200, None, C.byref(v)) == 0 else float("nan"))
+            self.v.append(r)
+
+    def show(self, n0):
+        import numpy as np; a = np.nanmean(np.array(self.v[n0:]), 0); self.on = False; return f"CPU クロック P {a[:12].mean():.0f}% (いちばん速い {np.nanmax(a[:12]):.0f}%) E {a[12:].mean():.0f}%" if len(a) >= 20 else "CPU クロック ?"
+
+
 def bat():
     """会話用の起動ファイル (TR_BAT) を、画面を出さずに同じ設定で動かして、ちゃんと答えるか、速さはいくつかを見る"""
     import json, re, urllib.request
@@ -271,6 +300,10 @@ def bat():
     except OSError:
         pass
     try:
+        ck = Clock()
+    except Exception as x:
+        ck = None; say(f"  CPU のクロックは測れません {x}")
+    try:
         t = time.time()
         while True:
             if p.poll() is not None:
@@ -284,13 +317,15 @@ def bat():
                 raise RuntimeError("起動に5分より長くかかった")
             time.sleep(1)
         say(f"起動 {time.time() - t:.0f}秒、画面 {len(urllib.request.urlopen(u + '/', timeout=20).read())} バイト、メモリの空き {m0[0]:.1f} → {mem()[0]:.1f}GB (全部で {m0[1]:.1f}GB)")
-        S, n0 = [0, 0., 0, 0], len(f_.read_text().splitlines()) if smi else 0
+        S, n0, k0 = [0, 0., 0, 0], len(f_.read_text().splitlines()) if smi else 0, len(ck.v) if ck else 0
         for q in ("日本の四季について、やさしく説明して。", "おすすめの朝ごはんを3つ教えて。", "Write a short Python function that checks whether a string is a palindrome.", "夜空の星はなぜまたたくの？"):
             b = json.dumps({"messages": [{"role": "user", "content": q}], "max_tokens": 400, "seed": 1}).encode()
             r = json.load(urllib.request.urlopen(urllib.request.Request(u + "/v1/chat/completions", b, {"Content-Type": "application/json"}), timeout=300)); k = r["timings"]; n, ms, dn, ok = k["predicted_n"], k["predicted_ms"], k.get("draft_n", 0), k.get("draft_n_accepted", 0); S = [x + y for x, y in zip(S, (n, ms, dn, ok))]
             say(f"{k['predicted_per_second']:.2f} tok/s {n}語 (計算 {n - ok}回、1回 {ms / max(1, n - ok):.2f}ms、下書き {ok}/{dn}) [{q}] {(r['choices'][0]['message'].get('content') or '')[:100]!r}")
         say(f"  合わせて {1e3 * S[0] / S[1]:.2f} tok/s、計算1回 {S[1] / max(1, S[0] - S[3]):.2f}ms、1回に進む語 {S[0] / max(1, S[0] - S[3]):.3f}、下書き {S[3]}/{S[2]}")
         say(f"  メモリの空き {mem()[0]:.1f}GB")
+        if ck:
+            say("  " + ck.show(k0))
         if env("TR_LONG", "") == "1":  # 長い質問を読む速さ
             x = (L.LOOP.parent / "glimmer_bench.py").read_text(encoding="utf-8")[:7000]; b = json.dumps({"messages": [{"role": "user", "content": x + "\n\nこのプログラムは何をするもの？ 1文で。"}], "max_tokens": 60, "seed": 1}).encode(); r = json.load(urllib.request.urlopen(urllib.request.Request(u + "/v1/chat/completions", b, {"Content-Type": "application/json"}), timeout=600)); k = r["timings"]; say(f"  長い質問: {k['prompt_n']}語を読むのに {k['prompt_ms'] / 1e3:.1f}秒 ({k['prompt_per_second']:.0f} tok/s)、そのあと {k['predicted_per_second']:.2f} tok/s {(r['choices'][0]['message'].get('content') or '')[:80]!r}")
         if smi:
