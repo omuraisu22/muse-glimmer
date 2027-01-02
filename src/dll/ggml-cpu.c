@@ -3502,11 +3502,8 @@ static inline void ggml_graph_compute_thread_sync(struct ggml_compute_state * st
     UNUSED(state);
 }
 
-// 「清書」: 次の仕事を待っているあいだ、GPU の計算を手伝う (src/fine/fine.c の fn_idle・fn_busy)
+// 「清書」: 次の仕事を待っているあいだ、GPU の計算を手伝う (src/fine/fine.c の fn_idle・fn_busy)。dllexport を付けると、ほかの関数が外から見えなくなるので、付けない
 static void (* muse_idle_fn)(int) = NULL; static int (* muse_busy_fn)(void) = NULL;
-#ifdef _WIN32
-__declspec(dllexport)
-#endif
 void muse_set_idle(void (* idle)(int), int (* busy)(void)) { muse_busy_fn = busy; muse_idle_fn = idle; }
 
 static inline bool ggml_graph_compute_poll_for_work(struct ggml_compute_state * state) {

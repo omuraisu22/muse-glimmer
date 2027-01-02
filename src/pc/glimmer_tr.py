@@ -24,6 +24,7 @@ MODES = {"why": "glimmer_why",     # どこの圧縮が答えを悪くしてい�
          "top": "glimmer_top",    # 大きく動いた部品だけを CPU が正確に計算し直す案の検討
          "fine": "glimmer_fine",  # 「清書」用のファイルを作る
          "same": "glimmer_same",  # 本物の llama.cpp の答えを、この道具の計算や元のモデルとくらべる
+         "diag": "glimmer_diag",  # 圧縮の誤差の打ち消しが、正しく効いているかの調べもの
          "calib": "glimmer_calib",  # 圧縮の手がかりの量をくらべる
          "remake": "glimmer_remake",  # V160: 注意と一部の FFN を、元の重みから作り直す
          "awake": "glimmer_awake"}  # 充電中は、勝手にスリープしないようにする。TR_STAGE=why なら、寝た理由や充電の記録を見るだけ

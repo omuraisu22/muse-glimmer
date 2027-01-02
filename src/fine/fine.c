@@ -11,11 +11,12 @@
 #else
 #include <sys/mman.h>
 #endif
-#define HEAD 64
 #define OG 64
-#define OU 896
-#define OD 1728
-#define STEP ((FN_F * 8 + (size_t) FN_F * FN_ROW + 4095) / 4096 * 4096)
+#define OU 1728
+#define OD 3392
+#define MAP (FN_F * 8)                                  // 層ごとの並び: cst (float 2つずつ)、map (16bit)、行
+#define ROWS ((size_t) (MAP + FN_F * 2 + 4095) / 4096 * 4096)
+#define STEP(n) ((ROWS + (size_t) (n) * FN_ROW + 4095) / 4096 * 4096)
 fn_model FM;
 
 static uint8_t * grab(size_t n) {
@@ -29,30 +30,29 @@ static uint8_t * grab(size_t n) {
 }
 int fn_open(const char * path) {
     FILE * f = fopen(path, "rb"); uint8_t h[4096]; if (!f) return 0;
-    uint32_t v[5]; if (fread(h, 1, 4096, f) != 4096 || memcmp(h, "MUSEFIN1", 8)) { fclose(f); return 0; } memcpy(v, h + 8, 20); if (v[0] > 52 || v[1] != FN_E || v[2] != FN_F || v[3] != FN_ROW) { fclose(f); return 0; }
+    uint32_t v[5]; if (fread(h, 1, 4096, f) != 4096 || memcmp(h, "MUSEFIN2", 8)) { fclose(f); return 0; } memcpy(v, h + 8, 20); if (v[0] > 52 || v[1] != FN_E || v[2] != FN_F || v[3] != FN_ROW) { fclose(f); return 0; }
     for (uint32_t i = 0; i < v[0]; i++) {
-        uint32_t l; float tau, dy; uint64_t at; memcpy(&l, h + 64 + 24 * i, 4); memcpy(&tau, h + 68 + 24 * i, 4); memcpy(&dy, h + 72 + 24 * i, 4); memcpy(&at, h + 80 + 24 * i, 8); if (l >= 64) { fclose(f); return 0; }
-        uint8_t * p = grab(STEP); if (!p) { fclose(f); return 0; }
+        struct { uint32_t l; float tau, dy, cut; uint32_t nr, no; uint64_t at; } r; memcpy(&r, h + 64 + 32 * i, 32); const uint32_t l = r.l, nr = r.nr; const uint64_t at = r.at; if (l >= 64 || nr > FN_F) { fclose(f); return 0; }
+        const size_t step = STEP(nr); uint8_t * p = grab(step); if (!p) { fclose(f); return 0; }
 #ifdef _WIN32
         _fseeki64(f, (long long) at, SEEK_SET);
 #else
         fseeko(f, (off_t) at, SEEK_SET);
 #endif
-        for (size_t g = 0; g < STEP; ) { const size_t want = STEP - g < ((size_t) 1 << 26) ? STEP - g : (size_t) 1 << 26, k = fread(p + g, 1, want, f); if (!k) break; g += k; }
-        FM.cst[l] = (const float *) p; FM.rows[l] = p + FN_F * 8; FM.tau[l] = tau; FM.dy[l] = dy; FM.n++;
+        for (size_t g = 0; g < step; ) { const size_t want = step - g < ((size_t) 1 << 26) ? step - g : (size_t) 1 << 26, k = fread(p + g, 1, want, f); if (!k) break; g += k; }
+        FM.cst[l] = (const float *) p; FM.map[l] = (const uint16_t *) (p + MAP); FM.rows[l] = p + ROWS; FM.tau[l] = r.tau; FM.dy[l] = r.dy; FM.cut[l] = r.cut; FM.n++;
     }
     fclose(f); return FM.n;
 }
 
-// gate と up の 1bit の行と、入力 (int8) の掛け算。返り値: bit が 1 の列の入力の合計
-static inline void dot1(const uint8_t * g, const uint8_t * u, const int8_t * y, int32_t * rg, int32_t * ru) {
-    const __m256i sh = _mm256_setr_epi8(0,0,0,0,0,0,0,0,1,1,1,1,1,1,1,1,2,2,2,2,2,2,2,2,3,3,3,3,3,3,3,3), bm = _mm256_set1_epi64x((long long) 0x8040201008040201ull), one = _mm256_set1_epi8(1);
-    __m256i a = _mm256_setzero_si256(), b = a, c = a, d = a;
-#define BX(p, i) _mm256_cmpeq_epi8(_mm256_and_si256(_mm256_shuffle_epi8(_mm256_set1_epi32(*(const int *) ((p) + 4*(i))), sh), bm), bm)
-    for (int i = 0; i < FN_E / 32; i += 2) {
-        const __m256i y0 = _mm256_loadu_si256((const __m256i *) (y + 32*i)), y1 = _mm256_loadu_si256((const __m256i *) (y + 32*i + 32));
-        a = _mm256_dpbusd_avx_epi32(a, one, _mm256_and_si256(y0, BX(g, i))); b = _mm256_dpbusd_avx_epi32(b, one, _mm256_and_si256(y1, BX(g, i + 1)));
-        c = _mm256_dpbusd_avx_epi32(c, one, _mm256_and_si256(y0, BX(u, i))); d = _mm256_dpbusd_avx_epi32(d, one, _mm256_and_si256(y1, BX(u, i + 1)));
+// gate と up の 2bit の行 (0〜3) と、入力 (int8) の掛け算。1つの行は、128個ごとに32バイト。32k+b 番目の重み → b バイト目の 2k bit 目
+static inline void dot2(const uint8_t * g, const uint8_t * u, const int8_t * y, int32_t * rg, int32_t * ru) {
+    const __m256i m3 = _mm256_set1_epi8(3); __m256i a = _mm256_setzero_si256(), b = a, c = a, d = a;
+    for (int i = 0; i < FN_E / 128; i++) {
+        const __m256i G = _mm256_loadu_si256((const __m256i *) (g + 32*i)), U = _mm256_loadu_si256((const __m256i *) (u + 32*i)), y0 = _mm256_loadu_si256((const __m256i *) (y + 128*i)), y1 = _mm256_loadu_si256((const __m256i *) (y + 128*i + 32)), y2 = _mm256_loadu_si256((const __m256i *) (y + 128*i + 64)), y3 = _mm256_loadu_si256((const __m256i *) (y + 128*i + 96));
+#define Q2(x, k) _mm256_and_si256(_mm256_srli_epi16(x, 2*k), m3)
+        a = _mm256_dpbusd_avx_epi32(a, Q2(G, 0), y0); b = _mm256_dpbusd_avx_epi32(b, Q2(G, 1), y1); a = _mm256_dpbusd_avx_epi32(a, Q2(G, 2), y2); b = _mm256_dpbusd_avx_epi32(b, Q2(G, 3), y3);
+        c = _mm256_dpbusd_avx_epi32(c, Q2(U, 0), y0); d = _mm256_dpbusd_avx_epi32(d, Q2(U, 1), y1); c = _mm256_dpbusd_avx_epi32(c, Q2(U, 2), y2); d = _mm256_dpbusd_avx_epi32(d, Q2(U, 3), y3);
     }
     a = _mm256_add_epi32(a, b); c = _mm256_add_epi32(c, d); a = _mm256_hadd_epi32(a, c); a = _mm256_hadd_epi32(a, a);
     const __m128i r = _mm_add_epi32(_mm256_castsi256_si128(a), _mm256_extracti128_si256(a, 1)); *rg = _mm_cvtsi128_si32(r); *ru = _mm_extract_epi32(r, 1);
@@ -70,7 +70,7 @@ static inline void axpy4(const uint8_t * const * r, const int8_t * q, int16_t * 
     }
 }
 static inline float silu(float x) { return x / (1.0f + expf(-x)); }
-static inline void fetch(const uint8_t * p) { for (int k = 0; k < FN_ROW; k += 64) _mm_prefetch((const char *) p + k, _MM_HINT_T0); }
+static inline void fetch(const uint8_t * p, int a, int b) { for (int k = a; k < b; k += 64) _mm_prefetch((const char *) p + k, _MM_HINT_T0); }
 
 static void flush16(int16_t * s, float S, int sum, float * acc) {
     const __m256 k = _mm256_set1_ps(S), c = _mm256_set1_ps(-1.5f*S*sum);
@@ -81,19 +81,22 @@ static void flush16(int16_t * s, float S, int sum, float * acc) {
     }
 }
 #define GRP 80  // s16 があふれない数
+// まず gate と up の足りない分を計算して、出力の直しが大きい部品だけ、down の行を読んで足す
 void fn_part(const fn_job * q, int b, const int8_t * y, const int32_t * ys, float * acc, char * used) {
-    const fn_ent * e = q->list + q->tab[b].at; const int n = (int) q->tab[b].n; const uint8_t * R = FM.rows[q->layer]; const float dy = FM.dy[q->layer]; static const uint8_t zero[FN_ROW] __attribute__((aligned(64)));
+    const fn_ent * e = q->list + q->tab[b].at; const int n = (int) q->tab[b].n; const uint8_t * R = FM.rows[q->layer]; const uint16_t * M = FM.map[q->layer]; const float dy = FM.dy[q->layer], cut = FM.cut[q->layer]; static const uint8_t zero[1664] __attribute__((aligned(64)));
     int16_t s[FN_E] __attribute__((aligned(64))); memset(s, 0, sizeof s);
-    for (int i = 0; i < n && i < 2; i++) fetch(R + (size_t) e[i].j * FN_ROW);
+#define RW(i) (R + (size_t) M[e[i].j] * FN_ROW)
+    for (int i = 0; i < n && i < 2; i++) fetch(RW(i), 0, OD);
     for (int i = 0; i < n; ) {
-        const int t = e[i].t; int m = 0; float h[GRP], mx = 0; const uint8_t * r[GRP + 3]; const int8_t * yt = y + (size_t) t * FN_E; const float ysum = (float) ys[t];
-        for (; i < n && e[i].t == t && m < GRP; i++, m++) {
-            if (i + 2 < n) fetch(R + (size_t) e[i + 2].j * FN_ROW);
-            const uint8_t * p = R + (size_t) e[i].j * FN_ROW; const float * sc = (const float *) p; int32_t g, u; dot1(p + OG, p + OU, yt, &g, &u);
+        const int t = e[i].t; int m = 0; float h[GRP], mx = 0; const uint8_t * r[GRP + 3]; const int8_t * yt = y + (size_t) t * FN_E; const float ysum = 1.5f * (float) ys[t];
+        for (; i < n && e[i].t == t && m < GRP; i++) {
+            if (i + 2 < n) fetch(RW(i + 2), 0, OD);
+            const uint8_t * p = RW(i); const float * sc = (const float *) p; int32_t g, u; dot2(p + OG, p + OU, yt, &g, &u);
             const __m128 au = _mm_cvtph_ps(_mm_cvtsi32_si128((int) e[i].a | (int) e[i].u << 16)); const float a0 = _mm_cvtss_f32(au), u0 = _mm_cvtss_f32(_mm_movehdup_ps(au));
-            const float a1 = a0 + sc[0]*dy*(2.0f*g - ysum), u1 = u0 + sc[1]*dy*(2.0f*u - ysum); h[m] = (silu(a1)*u1 - silu(a0)*u0)*sc[2]; mx = fmaxf(mx, fabsf(h[m])); r[m] = p + OD;
+            const float a1 = a0 + sc[0]*dy*((float) g - ysum), u1 = u0 + sc[1]*dy*((float) u - ysum), d = (silu(a1)*u1 - silu(a0)*u0)*sc[2], w = fabsf(d);
+            if (w > cut) { h[m] = d; mx = fmaxf(mx, w); r[m++] = p + OD; fetch(p, OD, FN_ROW); }
         }
-        if (!(mx > 0)) continue;
+        if (!m) continue;
         const float S = mx/127.0f, iS = 127.0f/mx; int8_t k[GRP + 3]; int sum = 0; for (int z = 0; z < m; z++) { k[z] = (int8_t) lrintf(h[z]*iS); sum += k[z]; } for (int z = m; z < m + 3; z++) { k[z] = 0; r[z] = zero; }
         for (int z = 0; z < m; z += 4) axpy4(r + z, k + z, s);
         flush16(s, S, sum, acc + (size_t) t * FN_E); used[t] = 1;

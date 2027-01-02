@@ -3,6 +3,7 @@
 どれだけ元のモデルに近づくかを測る。部品を選ぶのは GPU のあらい計算の結果 (大きさ × 出口の行の長さ) なので、CPU が探す手間はいらない。
 TR_BASE=V170: 今の重み。TR_VARS: 最後まで通して測るもの。「1000」= 上から1000個、「1000m50」= RAM に置く部品をよく選ばれる50%だけにする、「1000d」= 出口の行だけ直す、「1000a」= 答えの部分だけ直す。
 「250f1000」= いつも同じ 1000個 (誤差の平均が大きい部品) + 単語ごとに残りから250個、「0f1300」= いつも同じ 1300個だけ (選ぶ手間がなく、CPU は FFN の入力が出たときから計算を始められる)。
+「4000g.4d.12p.5rl」= CPU の行を粗くしたときの見積もり: 予想した誤差の上から4000個。g: gate と up の直しで残る誤差の割合、d: down の行の誤差の割合、p: 直しが大きいほうから何割だけ down の行を読むか、r: GPU の down の誤差の分も直す、l: 次の層の注意のあとで足す。
 うしろに付けるもの: p = 大きさでなく、予想した誤差の大きさで選ぶ。e = GPU の分は消さず、入口 (gate と up) のずれの分だけを足す。l = e と同じで、足すのは次の層の注意が終わったあと (CPU が使える時間が2倍以上になる。次の層の注意だけは、直す前の値を見る)。x = e や l で、出口 (down) のずれの分も足す。
 層ごとの誤差は、TR_BASE の流れの上で、いろいろな k と選び方について測る (TR_LOCAL=0 で省く)。結果は loop/top-result.json"""
 import re
@@ -14,6 +15,7 @@ import glimmer_lab as lab, glimmer_remake as rmk
 from glimmer_ora import hadamard
 
 BASE, VARS, LOCAL, L0 = env("TR_BASE", "V170"), [x for x in env("TR_VARS", "1000,1000m50").split(",") if x], env("TR_LOCAL", "1") == "1", int(env("TR_L0", "11"))
+DES = [x for x in env("TR_DESIGN", "").split(",") if x]  # 層ごとの誤差だけを見る、CPU の行の粗さの案
 RES, KS, BB = ROOT / "loop" / "top-result.json", (250, 500, 1000, 2000, 4000), 1024
 BITS = int(env("TR_BITS", "4"))  # CPU が読む行の bit
 DUMP = [int(x) for x in env("TR_DUMP", "").split(",") if x]  # この層の元の重み (Q8_0) と入力の見本を loop/dump/ に書き出す (作業場で、形式の検討に使う)
@@ -42,6 +44,9 @@ def rows4(w8, y2, pn):
 def var(s):
     if re.fullmatch(r"[ACF]+", s):  # A = 注意を、C = CPU の層 (TR_L0 より前) の FFN を、F = GPU の層の FFN を、元の重みにする (どこがずれの元かを調べる)
         return dict(k=0, f=0, m=1, down=False, ans=False, p=False, e=False, late=False, full=False, x=s)
+    m = re.fullmatch(r"(\d+)g([\d.]+)d([\d.]+)p([\d.]+)(r?)(l?)", s)
+    if m:
+        return dict(k=int(m[1]), f=0, m=1, down=False, ans=False, p=True, e=True, late=bool(m[6]), full=False, x="", sim=(float(m[2]), float(m[3]), float(m[4]), bool(m[5])))
     m = re.fullmatch(r"(\d+)(?:f(\d+))?(?:m(\d+))?([dapelx]*)", s)
     return dict(k=int(m[1]), f=int(m[2] or 0), m=int(m[3] or 100) / 100, down="d" in m[4], ans="a" in m[4], p="p" in m[4], e="e" in m[4] or "l" in m[4], late="l" in m[4], full="x" in m[4], x="")
 
@@ -52,6 +57,17 @@ def kth(e, k):
 
 def guess(a, u, h, dwn, st):  # 部品ごとの、出力の誤差の予想 (gate・up・down の誤差の大きさの平均から)
     s = torch.sigmoid(a); return dwn * (((s + a * s * (1 - s)) * u) ** 2 * st["va"] + F.silu(a) ** 2 * st["vu"] + h ** 2 * st["vd"]).sqrt()
+
+
+def rough(y, w, w8, dwn, v, st, Nz):  # CPU の行が粗いときの見積もり。Nz: down の行の誤差 (大きさ 1 の乱数)
+    eg, ed, p, r = v["sim"]; a, u = lin(y, w["ffn_gate"]), lin(y, w["ffn_up"]); h = F.silu(a) * u; e = guess(a, u, h, dwn, {**st, "vd": 0 * st["vd"]}); m = e >= kth(e, v["k"]).clamp_min(1e-20)
+    a1, u1 = lin(y, w8["ffn_gate"]) + torch.randn_like(a) * (st["va"] * eg).sqrt(), lin(y, w8["ffn_up"]) + torch.randn_like(u) * (st["vu"] * eg).sqrt(); c = (F.silu(a1) * u1 - h) * m; o = lin(h, w["ffn_down"])
+    if p < 1:
+        q = (c * dwn).abs(); c = c * (q >= kth(q, int(v["k"] * p)))
+    n = ed ** .5 * st["dn8"]; d = lin(c, w8["ffn_down"]) + lin(c * n, Nz)
+    if r:
+        h1 = h * (c != 0); d = d + lin(h1, w8["ffn_down"]) - lin(h1, w["ffn_down"]) + lin(h1 * ed ** .5 * st["de"], Nz)
+    return o, d
 
 
 def fixed(y, w, w4, dwn, v, ok, fx=None, st=None):  # 清書つきの FFN の出力と、あとから足す分。ok: RAM に置く部品、fx: いつも計算する部品
@@ -78,6 +94,7 @@ def local(l, Y, w, w8, w4, pn):
         a, u, a8, u8 = lin(y, w["ffn_gate"]), lin(y, w["ffn_up"]), lin(y, w8["ffn_gate"]), lin(y, w8["ffn_up"]); va = va + ((a - a8) ** 2).sum(0); vu = vu + ((u - u8) ** 2).sum(0); add("n", len(y)); h, h8 = F.silu(a) * u, F.silu(a8) * u8
         ej = ej + (((h * d1) ** 2 - 2 * h * h8 * dot + (h8 * dwn) ** 2) / (lin(h8, D8) ** 2).mean(-1, keepdim=True)).sum(0)
     del a, u, a8, u8, h, h8; fs = ej.argsort(descending=True); FX = {f: torch.zeros(NF, device=DEV).index_fill_(0, fs[:f], 1.) for f in (500, 1000, 2000)}
+    Nz = torch.randn((E, NF), device=DEV, dtype=BF, generator=torch.Generator(DEV).manual_seed(l)) / E ** .5 if DES else None; dn8, de = D8.float().norm(dim=0), (D8.float() - D.float()).norm(dim=0)
     va, vu = va / J["n"], vu / J["n"]; vd = ((d1 ** 2 - 2 * dot + dwn ** 2) / dwn ** 2).clamp_min(0)
     for y in Y():
         a, u = lin(y, w["ffn_gate"]), lin(y, w["ffn_up"]); s_ = torch.sigmoid(a); h = F.silu(a) * u; h8, h4 = mid(y, w8), mid(y, w4); r = out(lin(h8, D8)); add("全", (r ** 2).sum()); er = lambda o: ((out(o) - r) ** 2).sum()
@@ -93,9 +110,11 @@ def local(l, Y, w, w8, w4, pn):
             for k in (0, 250, 500, 1000):
                 m = fx > 0 if k == 0 else (e * (1 - fx) >= kth(e * (1 - fx), k)) | (fx > 0); add(f"いつも{f}+{k}", er(lin(h * ~m, D) + lin(h4 * m, D4)))
         del a, u, s_, h, h8, h4, sc, m, e, p
+        for t in DES:
+            o, c = rough(y, w, w8, dwn, var(t), dict(va=va, vu=vu, vd=vd, dn8=dn8, de=de), Nz); add("案" + t, er(o + c))
     n, tot = J.pop("n"), J.pop("全"); o = {k: round(100 * (v / n if k.endswith("大きさ") else v / tot), 2) for k, v in J.items()}
     c = cnt.sort(1, descending=True)[0].cumsum(1); c = c / c[:, -1:]; o["よく選ばれる部品25・50・75%が占める割合"] = {k: [round(100 * float(c[i, int(NF * f) - 1]), 1) for f in (.25, .5, .75)] for i, k in enumerate(KS)}
-    say(f"  {l}層 今 {o['今']}% (入口だけ正確 {o['入口だけ正確']}、出口だけ正確 {o['出口だけ正確']}、全部4bit {o['全部4bit']})  " + "  ".join(f"{k}個: {o[str(k)]}% 理想{o[f'{k}理想']} 予想{o[f'{k}予想']} 出口だけ{o[f'{k}出口だけ']} (大きさの{o[f'{k}大きさ']:.0f}%、半分の部品で{o['よく選ばれる部品25・50・75%が占める割合'][k][1]:.0f}%)" for k in KS) + "  いつも同じ部品＋単語ごと: " + " ".join(f"{k[3:]}:{v}%" for k, v in o.items() if k.startswith("いつも"))); return o
+    say(f"  {l}層 今 {o['今']}% (入口だけ正確 {o['入口だけ正確']}、出口だけ正確 {o['出口だけ正確']}、全部4bit {o['全部4bit']})  " + "  ".join(f"{k}個: {o[str(k)]}% 理想{o[f'{k}理想']} 予想{o[f'{k}予想']} 出口だけ{o[f'{k}出口だけ']} (大きさの{o[f'{k}大きさ']:.0f}%、半分の部品で{o['よく選ばれる部品25・50・75%が占める割合'][k][1]:.0f}%)" for k in KS) + "  いつも同じ部品＋単語ごと: " + " ".join(f"{k[3:]}:{v}%" for k, v in o.items() if k.startswith("いつも")) + "  案: " + " ".join(f"{k[1:]}:{v}%" for k, v in o.items() if k.startswith("案"))); return o
 
 
 def main():
@@ -116,6 +135,8 @@ def main():
             f_ = lambda x, D, k: ffn(x, g, w); w8 = {x: decode(raw.pop(x), *T8.t[nm(l, x)][:2]).to(BF) for x in FF} if raw else w
             for s in VARS:
                 XC = XS[s]; XS[s] = run(f_ if "C" not in VS[s]["x"] else lambda x, D, k: ffn(x, g, w8))
+            if LOCAL:
+                X0 = [ffn(x.to(DEV).float(), g, w).to(BF).to("cpu") for x in X0]
             del w8
         else:
             raw8 = dict(raw) if l in DUMP else None; w8 = {x: decode(raw.pop(x), *T8.t[nm(l, x)][:2]).to(BF) for x in FF}; pn = g["post_ffw_norm"]; dwn = (w8["ffn_down"].float() * pn[:, None]).norm(dim=0); yf = lambda x: rms(x) * g["ffn_norm"]; y2 = n2 = 0
@@ -139,6 +160,9 @@ def main():
                 ok = torch.ones(NF, device=DEV); XC = XS[s]; fx = st = None
                 if v["f"] or v["p"]:
                     st = cost(lambda: (y for k, x in enumerate(XC[0]) for y in yf(x.to(DEV).float())[val.use(k, 0)].split(BB)), w, w8, pn)
+                Nz = None
+                if "sim" in v:
+                    Nz = torch.randn((E, NF), device=DEV, dtype=BF, generator=torch.Generator(DEV).manual_seed(l)) / E ** .5; st["dn8"] = w8["ffn_down"].float().norm(dim=0); st["de"] = (w8["ffn_down"].float() - w["ffn_down"].float()).norm(dim=0)
                 if v["f"]:
                     fx = torch.zeros(NF, dtype=torch.bool, device=DEV); fx[st["e"].argsort(descending=True)[:v["f"]]] = True; ok = 1 - fx.float()
                 if v["m"] < 1:  # RAM に置く部品を、選ぶ用の文章で決める
@@ -149,7 +173,7 @@ def main():
                     ok = (c >= kth(c, int(NF * v["m"]))).float()
 
                 def f_(x, D, k):
-                    o, c = zip(*[fixed(y, w, w4, dwn, v, ok, fx, st) for i in range(len(x)) for y in yf(x[i]).split(BB)]); o = torch.cat(o).view(x.shape)
+                    o, c = zip(*[rough(y, w, w8, dwn, v, st, Nz) if Nz is not None else fixed(y, w, w4, dwn, v, ok, fx, st) for i in range(len(x)) for y in yf(x[i]).split(BB)]); o = torch.cat(o).view(x.shape)
                     if v["e"]:
                         c = torch.cat(c).view(x.shape); g_ = rms(o, 1e-8) * pn; d = rms(o + c, 1e-8) * pn
                         if v["late"] and l < LAYERS - 1:  # 次の層の注意のあとで足す
