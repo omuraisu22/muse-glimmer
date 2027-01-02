@@ -11,6 +11,7 @@ RAM には、よく選ばれる順に並べて置く (CPU が、近い場所を�
 TR_BASE=V170 TR_NAME=F170 TR_K=3300 (「,」で並べると、賢さの見積もりはそれぞれについて出す。ファイルに書くしきい値は、はじめのもの)。TR_KEEP=0.6: よく選ばれる6割の部品だけを RAM に置く。
 TR_QUICK=1: 速さと動作の確かめ用。手がかりは選ぶ用の文章だけで、gate と up は単純に丸める
 TR_FROM=F170: gate・up・down の行は、前に作ったファイルのものを使う (時間のかかる丸めをしない)。しきい値と、down の誤差の分だけを作り直す
+TR_CHECK=1: 層ごとに、FFN の出力の誤差 (元のモデルの計算に対する割合) が、清書でどこまで減るかを見る
 TR_NOW=1: 清書の分を、次の層の注意のあとではなく、FFN のすぐあとで足すときの計算にする (glimmer_same.py、glimmer_eval.py、glimmer_learn.py でも同じ)
 できるもの: glimmer/llama-r/muse-fine-<名前>.bin、loop/fine-result.json"""
 from concurrent.futures import ThreadPoolExecutor
@@ -217,7 +218,14 @@ def main():
             tau = {k: kth(sc, k) for k in KS}; fq = (sc >= tau[KS[0]]).float().mean(0); keep_ = keep_[fq[keep_].argsort(descending=True)]; df = torch.cat([(fi.diff(*x) * c["td"]).abs() for x in au]); cut = {k: kth(df * (sc >= tau[k]), k * PD) if PD < 1 else 0. for k in KS}; NE, ek = 0, None
             if EK:
                 q = torch.cat([((fi.diff(*x) + F.silu(x[1]) * x[2]) * c["te"]).abs() for x in au]) * (sc >= tau[KS[0]]); ek = (q ** 2 * (q >= kth(q, EK))).sum(0).argsort(descending=True)[:int(round(NF * EKP / 256)) * 256]; NE = len(ek); z_ = torch.zeros(NF, device=DEV); z_[ek] = 1; z_ *= (c["ca"] + c["cu"] > 0); c["te"] *= z_; c["cut2"] = max(kth(q * z_, EK), 1e-20); fi = None; fi = Fine(c); del q
-            del sc, df, au
+            del sc, df
+            if env("TR_CHECK", "") == "1":
+                w8, pn, S = {x: T8.w(nm(l, x)).to(BF) for x in FF}, g["post_ffw_norm"], np.zeros(8); D, D8 = w["ffn_down"], w8["ffn_down"]
+                for y, a_, u_ in au:
+                    h, h8 = F.silu(a_) * u_, mid(y, w8); o8, o0 = lin(h8, D8) * pn, lin(h, D) * pn; n8 = (o8 ** 2).sum(-1, keepdim=True); e_ = lambda o: float(((o - o8) ** 2 / n8).sum()); q, m, _ = fi.run(y, a_, u_, tau[KS[0]], cut[KS[0]]); hm = h * ~m
+                    S += np.array([len(y), e_(o0), e_(o0 + q), e_(lin(h8, D) * pn), e_(lin(h, D8) * pn), e_(lin(hm + h8 * m, D) * pn), e_(lin(hm, D) * pn + lin(h8 * m, D8) * pn), float((((h8 * m) ** 2).sum(-1) / (h8 ** 2).sum(-1)).sum())])
+                r["誤差の内訳"] = J_ = dict(zip(("今", "清書", "gate・up を全部直す", "down を全部直す", "選んだ部品の gate・up を直す", "選んだ部品を全部直す", "選んだ部品の大きさ"), (100 * S[1:] / S[0]).round(2).tolist())); say(f"  {l}層 出力の誤差 " + " ".join(f"{k} {v}%" for k, v in J_.items())); del w8, D, D8; free()
+            del au
             j = LS.index(l); off = at0 + step * j; struct.pack_into("<IfffIIQf", hd, 64 + 48 * j, l, tau[KS[0]], c["dy"], cut[KS[0]], NR, NE, off, c.get("cut2", 0.)); ra = np.zeros((NR, RA), np.uint8); ra[:, :12] = torch.stack((c["tg"], c["tu"], c["td"]), 1)[keep_].cpu().numpy().astype("<f4").view(np.uint8).reshape(NR, 12)
             for a, x in ((64, "qg"), (1728, "qu")):
                 ra[:, a:a + 1664] = bits2(c[x][keep_]).cpu().numpy()
