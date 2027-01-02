@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """glimmer_remake.py (と、その学習 glimmer_learn.py) が作った重みのフォルダから、llama.cpp で読む GGUF を作る。
-2.06bit → IQ2_XXS の入れ物 (tr3)、1.56bit → IQ1_S の入れ物、3.06bit (2枚重ね) → IQ3_XXS の入れ物 (p15)。k と v は Q4_K・Q5_K のまま。
+2.06bit → IQ2_XXS の入れ物、1.56bit → IQ1_S の入れ物、3.06bit (2枚重ね) → IQ3_XXS の入れ物。中の並びは src/gpu/fast.cuh。k と v は Q4_K・Q5_K のまま。
 どれも入力側を回転してあるので、MUSE_TR_ALL=1 の DLL でしか動かない。フォルダにない重み (0〜10層の FFN など) は、もとのモデルから写す。
 TR_NAME=V161。できたもの: glimmer/Muse-Glimmer-1.5-30B-R-<名前>.gguf"""
 import hashlib
@@ -17,7 +17,7 @@ def body(q):
     (C, R), r = q["d"][:2], tuple(q["r"]); P = [(unpack2(o), s.to(DEV).float()) for o, s in q["s"]]
     assert q["rot"] and q.get("order") is None
     if r == (2,):
-        return 16, gm.pack(P[0][0], P[0][1] / gm.UNIT).contiguous().cpu().numpy().reshape(-1)
+        return 16, p15.pack20(P[0][0], P[0][1] / gm.UNIT).cpu().numpy()
     return {1: 19, 2: 18}[len(P)], p15.pack(P, R, C // 256).cpu().numpy()
 
 

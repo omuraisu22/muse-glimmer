@@ -25,6 +25,12 @@ class Mod:
         v = (ctypes.c_void_p * len(a))(*[ctypes.cast(ctypes.byref(x), ctypes.c_void_p) for x in a])
         self.ok(self.cu.cuLaunchKernel(f, *grid, *block, shmem, None, v, None))
 
+    def prep(self, f, grid, block, shmem, args):
+        """go と同じ計算を、くり返し呼べる形にしておく (小さい計算の時間に、Python の準備の時間が混ざらないように)"""
+        a = [ctypes.c_void_p(x.data_ptr()) if torch.is_tensor(x) else ctypes.c_int(x) if isinstance(x, (int, np.integer)) else x for x in args]
+        v = (ctypes.c_void_p * len(a))(*[ctypes.cast(ctypes.byref(x), ctypes.c_void_p) for x in a]); u = [ctypes.c_uint(int(x)) for x in (*grid, *block, shmem)]; k, ok = self.cu.cuLaunchKernel, self.ok
+        return lambda keep=(a, args): ok(k(f, *u, None, v, None))
+
 
 def timing(go):
     """1回の時間 (ms)。Windows の time.time は目盛りが粗いので、perf_counter で、0.15秒以上まとめて測る"""

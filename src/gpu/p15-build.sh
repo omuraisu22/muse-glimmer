@@ -1,2 +1,2 @@
 export PATH=/home/claude/nv/tk/bin:$PATH
-nvcc -arch=sm_89 -O3 -std=c++17 -cubin -I/home/claude/nv/tr/stub -I/home/claude/tr3 -I/home/claude/tr3/src -I/home/claude/lc/ggml/include -I/home/claude/lc/ggml/src -I/home/claude/llama_cpp_python-0.3.38/vendor/llama.cpp/ggml/src "$@" 2>&1 | grep -v -i warning | head -20
+nvcc -arch=sm_89 -O3 -std=c++17 -cubin -Xptxas -v -I/home/claude/p15/v2 -I/home/claude/p15/v2/src -I/home/claude/nv/tr/stub -I/home/claude/tr3 -I/home/claude/lc/ggml/include -I/home/claude/lc/ggml/src -I/home/claude/llama_cpp_python-0.3.38/vendor/llama.cpp/ggml/src "$@" 2>&1 | grep -E "error|function '[a-z0-9_]*'|registers|spill" | grep -oE ".*error.*|function '[a-zA-Z0-9_]*'|[0-9]* registers|[0-9]* bytes spill stores" | paste - - | sort -u
