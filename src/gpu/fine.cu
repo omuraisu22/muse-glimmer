@@ -25,12 +25,12 @@ extern "C" __global__ void fn_tap(const float * x, int8_t * host, uint32_t * tag
     if (t < 16) ((uint4 *) (host + (size_t) blockIdx.y*6656 + 256*blockIdx.x))[t] = ((const uint4 *) sb)[t];
     __threadfence_system(); __syncthreads(); if (!t) { tag[blockIdx.y*26 + blockIdx.x] = seq; if (!blockIdx.x && !blockIdx.y) bell[seq & 255] = make_uint2(job, seq); __threadfence_system(); }
 }
-// (78) × 256。a: gate、u: up の答え (語数 × sd)。cst: 部品ごとの (gate の誤差、up の誤差)。cap: まとまり1つ・1語あたりの上限
-extern "C" __global__ void fn_pick(const float * a, const float * u, const float2 * cst, uint2 * list, fn_tab_ * tab, const int nt, const int sd, const int cap, const float tau, const uint32_t * st) {
+// (RAM にある行の数/256) × 256。a: gate、u: up の答え (語数 × sd)。perm: 行 → 部品の番号、cst: 行ごとの (gate の誤差、up の誤差)。cap: まとまり1つ・1語あたりの上限
+extern "C" __global__ void fn_pick(const float * a, const float * u, const float2 * cst, const uint16_t * perm, uint2 * list, fn_tab_ * tab, const int nt, const int sd, const int cap, const float tau, const uint32_t * st) {
     const uint32_t seq = *st + 1;
-    __shared__ uint2 sl[256]; __shared__ int sc[9]; const int t = threadIdx.x, lane = t & 31, w = t >> 5, r = 256*blockIdx.x + t; const float2 c = cst[r]; const uint32_t at = (uint32_t) blockIdx.x*nt*cap; uint2 * o = list + at; int n = 0; const int lim = nt*cap;
+    __shared__ uint2 sl[256]; __shared__ int sc[9]; const int t = threadIdx.x, lane = t & 31, w = t >> 5, r = 256*blockIdx.x + t, j_ = perm[r]; const float2 c = cst[r]; const uint32_t at = (uint32_t) blockIdx.x*nt*cap; uint2 * o = list + at; int n = 0; const int lim = nt*cap;
     for (int k = 0; k < nt; ++k) {
-        const float a_ = a[(size_t) k*sd + r], u_ = u[(size_t) k*sd + r], g = 1.0f/(1.0f + expf(-a_)), d = (g + a_*g*(1.0f - g))*u_, s = a_*g; const bool on = d*d*c.x + s*s*c.y >= tau;
+        const float a_ = a[(size_t) k*sd + j_], u_ = u[(size_t) k*sd + j_], g = 1.0f/(1.0f + expf(-a_)), d = (g + a_*g*(1.0f - g))*u_, s = a_*g; const bool on = d*d*c.x + s*s*c.y >= tau;
         const uint32_t m = __ballot_sync(0xffffffffu, on); if (!lane) sc[w + 1] = __popc(m); if (!t) sc[0] = 0; __syncthreads();
         int p = __popc(m & ((1u << lane) - 1)); for (int j = 1; j <= w; ++j) p += sc[j]; int all = 0; for (int j = 1; j <= 8; ++j) all += sc[j];
         if (on) { const uint32_t h = (uint32_t) __half_as_ushort(__float2half(a_)) | (uint32_t) __half_as_ushort(__float2half(u_)) << 16; sl[p] = make_uint2((uint32_t) r | (uint32_t) k << 16, h); } __syncthreads();

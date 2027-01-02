@@ -5,6 +5,7 @@
  - down: 2bit。出口の大きさの倍率 (post_ffw_norm) を掛けて、回転したもの
  - どちらも、GPU と同じ回転 (符号 → 128個ずつのアダマール変換) をかけた入力・出力で使う
 部品の選び方: gate と up の誤差の大きさの平均から、部品ごとに出力の誤差を予想して、しきい値 (TR_K 個になるように決める) 以上のものを選ぶ。
+RAM には、よく選ばれる順に並べて置く (CPU が、近い場所を続けて読めるように)。
 そのうち、gate と up を直してみて、出力の直しが大きかった TR_P の割合だけ、down の行を読んで足す。
 TR_BASE=V170 TR_NAME=F170 TR_K=3300 (「,」で並べると、賢さの見積もりはそれぞれについて出す。ファイルに書くしきい値は、はじめのもの)。TR_KEEP=0.6: よく選ばれる6割の部品だけを RAM に置く。
 TR_QUICK=1: 速さと動作の確かめ用。手がかりは選ぶ用の文章だけで、gate と up は単純に丸める
@@ -19,7 +20,13 @@ from glimmer_ora import hadamard
 BASE, NAME, KS = env("TR_BASE", "V170"), env("TR_NAME", "F170"), [int(x) for x in env("TR_K", "3300").split(",")]
 L0, MORE, DAMP = int(env("TR_L0", "11")), int(env("TR_TOKENS", "60000")), float(env("TR_DAMP", "0.03"))
 QUICK = env("TR_QUICK", "") == "1"
-ROW, PD, KP = 64 + 1664 * 3, float(env("TR_P", "0.5")), float(env("TR_KEEP", "1"))  # 1つの部品: 倍率 (gate, up, down) と空き、2bit の行が3つ
+RA, RD = 64 + 1664 * 2, 1664  # 1つの部品: 前半 (倍率 (gate, up, down) と空き、gate と up の 2bit の行) と、後半 (down の 2bit の行)
+PD, KP = float(env("TR_P", "0.5")), float(env("TR_KEEP", "0.6"))
+up4 = lambda x: (x + 4095) // 4096 * 4096
+
+
+def layout(nr):  # 層ごとの並び: cst と freq、perm、前半の行、後半の行 (src/fine/fine.c と同じ)
+    a = up4(nr * 12); b = a + up4(nr * 2); c = b + up4(nr * RA); return a, b, c, c + up4(nr * RD)
 FILE, RES = G / "llama-r" / f"muse-fine-{NAME}.bin", ROOT / "loop" / "fine-result.json"
 had = lab.had
 
@@ -77,14 +84,15 @@ class Load:
     """できたファイルを読んで、PyTorch で同じ計算をする (glimmer_same.py で、本物の答えとくらべるため)"""
 
     def __init__(self, name):
-        self.f = open(G / "llama-r" / f"muse-fine-{name}.bin", "rb"); h = self.f.read(4096); assert h[:8] == b"MUSEFIN2", h[:8]; self.t = {}; lab.HAD = hadamard(DEV); rmk.signs()
+        self.f = open(G / "llama-r" / f"muse-fine-{name}.bin", "rb"); h = self.f.read(4096); assert h[:8] == b"MUSEFIN3", h[:8]; self.t = {}; lab.HAD = hadamard(DEV); rmk.signs()
         for i in range(struct.unpack_from("<I", h, 8)[0]):
             l, tau, dy, cut, nr, _, at = struct.unpack_from("<IfffIIQ", h, 64 + 32 * i); self.t[l] = (tau, dy, cut, nr, at)
 
     def load(self, l):
-        tau, dy, cut, nr, at = self.t[l]; self.f.seek(at); cst = np.frombuffer(self.f.read(NF * 8), "<f4").reshape(NF, 2).copy(); mp = np.frombuffer(self.f.read(NF * 2), "<u2").astype(np.int64); self.f.seek(at + (NF * 10 + 4095) // 4096 * 4096); rows = np.frombuffer(self.f.read(nr * ROW), np.uint8).reshape(nr, ROW); ok = torch.from_numpy(np.where(mp < nr)[0]).to(DEV); ix = torch.from_numpy(mp[mp < nr]).to(DEV); c = {"dy": dy, "ca": torch.from_numpy(cst[:, 0]).to(DEV), "cu": torch.from_numpy(cst[:, 1]).to(DEV)}; sc = torch.from_numpy(rows[:, :12].copy().view("<f4")).to(DEV)
-        for k, (q, a) in enumerate((("g", 64), ("u", 1728), ("d", 3392))):
-            b = torch.from_numpy(rows[:, a:a + 1664].copy()).to(DEV).view(nr, 52, 32); v = torch.full((NF, E), 1, dtype=torch.uint8, device=DEV); v[ok] = torch.stack([b >> 2 * j & 3 for j in range(4)], 2).view(nr, E)[ix]; t = torch.zeros(NF, device=DEV); t[ok] = sc[ix, k]; c["q" + q] = v; c["t" + q] = t
+        tau, dy, cut, nr, at = self.t[l]; o = layout(nr); rd = lambda a, n, t: torch.from_numpy(np.frombuffer((self.f.seek(at + a), self.f.read(n))[1], t).copy()); cst = rd(0, nr * 8, "<f4").view(nr, 2).to(DEV); pm = torch.from_numpy(rd(o[0], nr * 2, "<i2").numpy().view(np.uint16).astype(np.int64)).to(DEV)
+        a, d = rd(o[1], nr * RA, np.uint8).view(nr, RA).to(DEV), rd(o[2], nr * RD, np.uint8).view(nr, RD).to(DEV); sc = a[:, :12].contiguous().view(torch.float32); c = {"dy": dy, **{k: torch.zeros(NF, device=DEV).index_copy_(0, pm, v) for k, v in (("ca", cst[:, 0]), ("cu", cst[:, 1]), ("tg", sc[:, 0]), ("tu", sc[:, 1]), ("td", sc[:, 2]))}}
+        for k, b in (("qg", a[:, 64:1728]), ("qu", a[:, 1728:3392]), ("qd", d)):
+            b = b.reshape(nr, 52, 32); c[k] = torch.full((NF, E), 1, dtype=torch.uint8, device=DEV); c[k][pm] = torch.stack([b >> 2 * j & 3 for j in range(4)], 2).view(nr, E)
         return Fine(c), tau, cut
 
 
@@ -106,7 +114,7 @@ def main():
     tab = table([((A, pos[i]) if pos[i] >= 0 else (T8, i)) if small else (A, i) for i in uni], uni); XC, XS = [d.embed(tab) for d in cal], {k: [d.embed(tab) for d in (val, ev)] for k in KS}; del tab; free()
     nm, t0, LS, late, info = (lambda l, x: f"blk.{l}.{x}.weight"), time.time(), list(range(L0, LAYERS)), {}, []
     say(f"{NAME}: {BASE} の「清書」のファイルを作ります ({LS[0]}〜{LS[-1]}層、手がかり {sum(int(d.n.sum()) for d in cal)}語、1語あたり {KS}個)"); PART = Path(str(FILE) + ".part")
-    at0 = 4096; RS = (NF * 8 + NF * 2 + 4095) // 4096 * 4096; NR = int(round(NF * KP / 256)) * 256; step = (RS + NR * ROW + 4095) // 4096 * 4096; hd = bytearray(4096); struct.pack_into("<8s5I", hd, 0, b"MUSEFIN2", len(LS), E, NF, ROW, 0)
+    at0 = 4096; NR = int(round(NF * KP / 256)) * 256; LY = layout(NR); step = LY[3]; hd = bytearray(4096); struct.pack_into("<8s5I", hd, 0, b"MUSEFIN3", len(LS), E, NF, RA + RD, 0)
     f = open(PART, "wb"); f.truncate(at0 + step * len(LS))
     for i, l in enumerate(range(LAYERS)):
         g, w = norms(A, l), {x: load(A, nm(l, x)) for x in AT}
@@ -126,14 +134,14 @@ def main():
                     if H is not None:
                         H.addmm_(y.T, y)
             H = None if H is None else H / n; ys = had(torch.cat(smp), 1) * SG; del smp; c, r = make(l, H, T8, A, g, ys); del H; free(); fi = Fine(c)
-            au = [(v, lin(v, w["ffn_gate"]), lin(v, w["ffn_up"])) for v in ys[:3000].split(512)]; sc = torch.cat([fi.score(a_, u_).float() for _, a_, u_ in au]); kth = lambda v, k: float(torch.topk(v.view(-1).cpu(), max(1, int(len(sc) * k)))[0][-1]); keep_ = torch.arange(NF, device=DEV)
-            if NR < NF:  # 選ばれたときの誤差の合計が小さい部品は、RAM に置かない
-                v = (sc * (sc >= kth(sc, KS[0]))).sum(0); keep_ = v.argsort(descending=True)[:NR].sort()[0]; z_ = torch.zeros(NF, device=DEV); z_[keep_] = 1; c["ca"] *= z_; c["cu"] *= z_; sc *= z_
-            tau = {k: kth(sc, k) for k in KS}; df = torch.cat([(fi.diff(*x) * c["td"]).abs() for x in au]); cut = {k: kth(df * (sc >= tau[k]), k * PD) if PD < 1 else 0. for k in KS}; del sc, df, au
-            j = LS.index(l); off = at0 + step * j; struct.pack_into("<IfffIIQ", hd, 64 + 32 * j, l, tau[KS[0]], c["dy"], cut[KS[0]], NR, 0, off); rows = np.zeros((NR, ROW), np.uint8); rows[:, :12] = torch.stack((c["tg"], c["tu"], c["td"]), 1)[keep_].cpu().numpy().astype("<f4").view(np.uint8).reshape(NR, 12); mp = np.full(NF, 0xffff, "<u2"); mp[keep_.cpu().numpy()] = np.arange(NR)
-            for a, x in ((64, "qg"), (1728, "qu"), (3392, "qd")):
-                rows[:, a:a + 1664] = bits2(c[x][keep_]).cpu().numpy()
-            f.seek(off); f.write(torch.stack((c["ca"], c["cu"]), 1).cpu().numpy().astype("<f4").tobytes()); f.write(mp.tobytes()); f.seek(off + RS); f.write(memoryview(rows).cast("B")); info.append({"層": l, "しきい値": tau, "down を読むしきい値": cut, **r}); cn = {k: [0., 0., 0] for k in KS}
+            au = [(v, lin(v, w["ffn_gate"]), lin(v, w["ffn_up"])) for v in ys[:3000].split(512)]; sc = torch.cat([fi.score(a_, u_).float() for _, a_, u_ in au]); kth = lambda v, k: float(torch.topk(v.view(-1).cpu(), max(1, int(len(sc) * k)))[0][-1]); v = (sc * (sc >= kth(sc, KS[0]))).sum(0); keep_ = v.argsort(descending=True)[:NR]; z_ = torch.zeros(NF, device=DEV); z_[keep_] = 1; c["ca"] *= z_; c["cu"] *= z_; sc *= z_  # 選ばれたときの誤差の合計が小さい部品は、RAM に置かない
+            tau = {k: kth(sc, k) for k in KS}; fq = (sc >= tau[KS[0]]).float().mean(0); keep_ = keep_[fq[keep_].argsort(descending=True)]; df = torch.cat([(fi.diff(*x) * c["td"]).abs() for x in au]); cut = {k: kth(df * (sc >= tau[k]), k * PD) if PD < 1 else 0. for k in KS}; del sc, df, au
+            j = LS.index(l); off = at0 + step * j; struct.pack_into("<IfffIIQ", hd, 64 + 32 * j, l, tau[KS[0]], c["dy"], cut[KS[0]], NR, 0, off); ra = np.zeros((NR, RA), np.uint8); ra[:, :12] = torch.stack((c["tg"], c["tu"], c["td"]), 1)[keep_].cpu().numpy().astype("<f4").view(np.uint8).reshape(NR, 12)
+            for a, x in ((64, "qg"), (1728, "qu")):
+                ra[:, a:a + 1664] = bits2(c[x][keep_]).cpu().numpy()
+            for a, x in ((0, torch.stack((c["ca"], c["cu"]), 1)[keep_].cpu().numpy().astype("<f4")), (NR * 8, fq[keep_].cpu().numpy().astype("<f4")), (LY[0], keep_.cpu().numpy().astype("<u2")), (LY[1], ra), (LY[2], bits2(c["qd"][keep_]).cpu().numpy())):
+                f.seek(off + a); f.write(memoryview(np.ascontiguousarray(x)).cast("B"))
+            info.append({"層": l, "しきい値": tau, "down を読むしきい値": cut, **r}); cn = {k: [0., 0., 0] for k in KS}
         for X in XC:
             for k in range(len(X)):
                 X[k] = ffn(X[k].to(DEV).float(), g, w).to(BF).to("cpu")

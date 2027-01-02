@@ -36,6 +36,11 @@ def main():
         return folder()
     if env("TR_STAGE", "") == "real":
         return real()
+    if env("TR_STAGE", "") == "finebench":  # 「清書」の CPU の計算だけの速さ (src/fine/bench.c)
+        import re; wait(); f = env("TR_FILE", "muse-fine-FQ2.bin"); assert re.fullmatch(r"muse-fine-\w+\.bin", f); x = env("TR_EXE", "muse-finebench.exe"); assert re.fullmatch(r"muse-finebench\w*\.exe", x)
+        for k in env("TR_K", "3300").split(","):
+            q = subprocess.run([str(L.safe(x)), str(L.G / "llama-r" / f), str(int(k)), str(int(env("TR_REP", "400")))], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=150); say(f"{x} {q.returncode}\n" + q.stdout + q.stderr[-500:])
+        return
     if env("TR_STAGE", "") == "mm":
         return mm()
     if env("TR_STAGE", "") == "hyb":  # GPU と CPU に同時に計算させるときの、受け渡しの遅れ (src/gpu/hyb/hybtest.c)

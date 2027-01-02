@@ -13,10 +13,12 @@
 #endif
 #define OG 64
 #define OU 1728
-#define OD 3392
-#define MAP (FN_F * 8)                                  // 層ごとの並び: cst (float 2つずつ)、map (16bit)、行
-#define ROWS ((size_t) (MAP + FN_F * 2 + 4095) / 4096 * 4096)
-#define STEP(n) ((ROWS + (size_t) (n) * FN_ROW + 4095) / 4096 * 4096)
+// 層ごとの並び (行の数 nr): cst (float 2つずつ)、freq (float)、perm (16bit)、前半の行、後半の行。どれも 4096 の倍数から始まる
+static size_t up_(size_t x) { return (x + 4095) & ~(size_t) 4095; }
+static size_t o_perm(size_t nr) { return up_(nr * 12); }
+static size_t o_ra(size_t nr) { return o_perm(nr) + up_(nr * 2); }
+static size_t o_rd(size_t nr) { return o_ra(nr) + up_(nr * FN_RA); }
+static size_t o_end(size_t nr) { return o_rd(nr) + up_(nr * FN_RD); }
 fn_model FM;
 
 static uint8_t * grab(size_t n) {
@@ -30,17 +32,17 @@ static uint8_t * grab(size_t n) {
 }
 int fn_open(const char * path) {
     FILE * f = fopen(path, "rb"); uint8_t h[4096]; if (!f) return 0;
-    uint32_t v[5]; if (fread(h, 1, 4096, f) != 4096 || memcmp(h, "MUSEFIN2", 8)) { fclose(f); return 0; } memcpy(v, h + 8, 20); if (v[0] > 52 || v[1] != FN_E || v[2] != FN_F || v[3] != FN_ROW) { fclose(f); return 0; }
+    uint32_t v[5]; if (fread(h, 1, 4096, f) != 4096 || memcmp(h, "MUSEFIN3", 8)) { fclose(f); return 0; } memcpy(v, h + 8, 20); if (v[0] > 52 || v[1] != FN_E || v[2] != FN_F || v[3] != FN_RA + FN_RD) { fclose(f); return 0; }
     for (uint32_t i = 0; i < v[0]; i++) {
-        struct { uint32_t l; float tau, dy, cut; uint32_t nr, no; uint64_t at; } r; memcpy(&r, h + 64 + 32 * i, 32); const uint32_t l = r.l, nr = r.nr; const uint64_t at = r.at; if (l >= 64 || nr > FN_F) { fclose(f); return 0; }
-        const size_t step = STEP(nr); uint8_t * p = grab(step); if (!p) { fclose(f); return 0; }
+        struct { uint32_t l; float tau, dy, cut; uint32_t nr, no; uint64_t at; } r; memcpy(&r, h + 64 + 32 * i, 32); const uint32_t l = r.l, nr = r.nr; const uint64_t at = r.at; if (l >= 64 || nr > FN_F || nr % 256) { fclose(f); return 0; }
+        const size_t step = o_end(nr); uint8_t * p = grab(step); if (!p) { fclose(f); return 0; }
 #ifdef _WIN32
         _fseeki64(f, (long long) at, SEEK_SET);
 #else
         fseeko(f, (off_t) at, SEEK_SET);
 #endif
         for (size_t g = 0; g < step; ) { const size_t want = step - g < ((size_t) 1 << 26) ? step - g : (size_t) 1 << 26, k = fread(p + g, 1, want, f); if (!k) break; g += k; }
-        FM.cst[l] = (const float *) p; FM.map[l] = (const uint16_t *) (p + MAP); FM.rows[l] = p + ROWS; FM.tau[l] = r.tau; FM.dy[l] = r.dy; FM.cut[l] = r.cut; FM.n++;
+        FM.nb[l] = (int) nr/256; FM.cst[l] = (const float *) p; FM.freq[l] = (const float *) p + 2*nr; FM.perm[l] = (const uint16_t *) (p + o_perm(nr)); FM.ra[l] = p + o_ra(nr); FM.rd[l] = p + o_rd(nr); FM.tau[l] = r.tau; FM.dy[l] = r.dy; FM.cut[l] = r.cut; FM.n++;
     }
     fclose(f); return FM.n;
 }
@@ -83,18 +85,18 @@ static void flush16(int16_t * s, float S, int sum, float * acc) {
 #define GRP 80  // s16 があふれない数
 // まず gate と up の足りない分を計算して、出力の直しが大きい部品だけ、down の行を読んで足す
 void fn_part(int layer, const fn_ent * e, int n, const int8_t * y, const int32_t * ys, float * acc, char * used) {
-    const uint8_t * R = FM.rows[layer]; const uint16_t * M = FM.map[layer]; const float dy = FM.dy[layer], cut = FM.cut[layer]; static const uint8_t zero[1664] __attribute__((aligned(64)));
+    const uint8_t * R = FM.ra[layer], * D = FM.rd[layer]; const float dy = FM.dy[layer], cut = FM.cut[layer]; static const uint8_t zero[1664] __attribute__((aligned(64)));
     int16_t s[FN_E] __attribute__((aligned(64))); memset(s, 0, sizeof s);
-#define RW(i) (R + (size_t) M[e[i].j] * FN_ROW)
-    for (int i = 0; i < n && i < 2; i++) fetch(RW(i), 0, OD);
+#define RW(i) (R + (size_t) e[i].j * FN_RA)
+    for (int i = 0; i < n && i < 2; i++) fetch(RW(i), 0, FN_RA);
     for (int i = 0; i < n; ) {
         const int t = e[i].t; int m = 0; float h[GRP], mx = 0; const uint8_t * r[GRP + 3]; const int8_t * yt = y + (size_t) t * FN_E; const float ysum = 1.5f * (float) ys[t];
         for (; i < n && e[i].t == t && m < GRP; i++) {
-            if (i + 2 < n) fetch(RW(i + 2), 0, OD);
+            if (i + 2 < n) fetch(RW(i + 2), 0, FN_RA);
             const uint8_t * p = RW(i); const float * sc = (const float *) p; int32_t g, u; dot2(p + OG, p + OU, yt, &g, &u);
             const __m128 au = _mm_cvtph_ps(_mm_cvtsi32_si128((int) e[i].a | (int) e[i].u << 16)); const float a0 = _mm_cvtss_f32(au), u0 = _mm_cvtss_f32(_mm_movehdup_ps(au));
             const float a1 = a0 + sc[0]*dy*((float) g - ysum), u1 = u0 + sc[1]*dy*((float) u - ysum), d = (silu(a1)*u1 - silu(a0)*u0)*sc[2], w = fabsf(d);
-            if (w > cut) { h[m] = d; mx = fmaxf(mx, w); r[m++] = p + OD; fetch(p, OD, FN_ROW); }
+            if (w > cut) { h[m] = d; mx = fmaxf(mx, w); r[m] = D + (size_t) e[i].j * FN_RD; fetch(r[m++], 0, FN_RD); }
         }
         if (!m) continue;
         const float S = mx/127.0f, iS = 127.0f/mx; int8_t k[GRP + 3]; int sum = 0; for (int z = 0; z < m; z++) { k[z] = (int8_t) lrintf(h[z]*iS); sum += k[z]; } for (int z = m; z < m + 3; z++) { k[z] = 0; r[z] = zero; }
@@ -133,11 +135,11 @@ void fn_idle(int ith) {
     if (!BE || ith < 0 || ith >= FN_TH) return;
     const uint32_t n = atomic_load_explicit(&q_out, memory_order_acquire) + 1; const fn_bell * be = BE + n % FN_BELL; if (be->seq != n) return;  // GPU がまだここまで来ていない
     const int z = n % QN; if (atomic_load_explicit(&Q[z].sleft, memory_order_relaxed) <= 0) return;
-    atomic_thread_fence(memory_order_acquire); const uint32_t job = be->job; const int l = job & 255, nt = job >> 8; if (l >= 64 || nt < 1 || nt > FN_NT || !FM.rows[l]) return;
+    atomic_thread_fence(memory_order_acquire); const uint32_t job = be->job; const int l = job & 255, nt = job >> 8; if (l >= 64 || nt < 1 || nt > FN_NT || !FM.nb[l]) return;
     const fn_lay L = fn_layout(nt); uint8_t * H = HO + (size_t) (l % FN_RG) * fn_layout(FN_NT).size; const fn_tab * tab = (const fn_tab *) (H + L.tab); const volatile uint32_t * tag = (const volatile uint32_t *) (H + L.tag); const fn_ent * list = (const fn_ent *) (H + L.list); const int8_t * y = (const int8_t *) (H + L.y); float * out = (float *) (H + L.out);
-    int at[FN_NB + 1]; at[0] = 0; for (int b = 0; b < FN_NB; b++) { while (tab[b].seq != n) { if (GONE) return; _mm_pause(); } at[b + 1] = at[b] + (int) tab[b].n; }
+    const int nb = FM.nb[l]; int at[FN_NB + 1]; at[0] = 0; for (int b = 0; b < nb; b++) { while (tab[b].seq != n) { if (GONE) return; _mm_pause(); } at[b + 1] = at[b] + (int) tab[b].n; }
     for (int i = 0; i < nt*26; i++) while (tag[i] != n) { if (GONE) return; _mm_pause(); }
-    atomic_thread_fence(memory_order_acquire); const int N = at[FN_NB]; int mine = 0, sz, p, b = 0; int32_t ys[FN_NT];
+    atomic_thread_fence(memory_order_acquire); const int N = at[nb]; int mine = 0, sz, p, b = 0; int32_t ys[FN_NT];
     while ((p = take(&Q[z].cur, n, N, 8, nt == 1 ? 64 : 1024, &sz)) >= 0) {
         if (!mine) {
             mine = 1; if (p == 0) Q[z].t0 = now_();

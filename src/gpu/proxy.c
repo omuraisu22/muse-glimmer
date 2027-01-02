@@ -95,7 +95,7 @@ __declspec(dllexport) void __cudaRegisterFunction(void ** h, const char * host, 
 //   FFN の入力を CPU に渡す (fn_tap) → gate と up を計算 → 誤差が大きそうな部品を選ぶ (fn_pick) → down を計算 → 出力の大きさを覚える (fn_rms)
 //   → そのあいだに CPU が足りない分を計算 → 次の層の FFN の入力を作る直前に足す (fn_add)。最後の2つの層は、次の正規化の直前に足す
 //   ggml は、GPU の計算の並びを録画して、次の語からはそのまま再生する。だから、ここで渡す場所や数は、いつ再生しても同じ意味になるものだけにする
-static int fine, flast, mm_last, nlw; static void * fk[4]; static unsigned long long d_cst[64], d_side, d_rr, d_st, ho_d, be_d; static size_t RG; static float gain = 1.0f, glong = 4.0f;
+static int fine, flast, mm_last, nlw; static void * fk[4]; static unsigned long long d_cst[64], d_perm[64], d_side, d_rr, d_st, ho_d, be_d; static size_t RG; static float gain = 1.0f, glong = 4.0f;
 static struct { const void * p; int l; } LW[128];
 static struct { const float * x; long long s; int nt; } yin;
 static struct { int on, layer, nt; size_t h; fn_lay L; } cj, made, pend;  // いま作っている仕事、FFN の出口を待っているもの、足すのを待っているもの
@@ -119,7 +119,7 @@ static void fine_setup(HMODULE m, void * mod, cu_get_t get) {
     cu_any_t alloc = (cu_any_t) GetProcAddress(m, "cuMemAlloc_v2"), host = (cu_any_t) GetProcAddress(m, "cuMemHostAlloc"), hdp = (cu_any_t) GetProcAddress(m, "cuMemHostGetDevicePointer_v2"), up = (cu_any_t) GetProcAddress(m, "cuMemcpyHtoD_v2"), mset = (cu_any_t) GetProcAddress(m, "cuMemsetD32_v2");
     static const char * fn[4] = { "fn_tap", "fn_pick", "fn_rms", "fn_add" }; int bad = !alloc || !host || !hdp || !up || !mset; for (int i = 0; i < 4; i++) bad += !!get(&fk[i], mod, fn[i]);
     const int n = bad ? 0 : fn_open(p); if (!n) { fprintf(stderr, "MUSE_FINE: %s を読めません\n", p); fflush(stderr); ExitProcess(79); }
-    for (int l = 0; l < 64; l++) if (FM.rows[l]) { flast = l; bad += !!alloc(&d_cst[l], (size_t) FN_F * 8); if (!bad) bad += !!up(d_cst[l], FM.cst[l], (size_t) FN_F * 8); }
+    for (int l = 0; l < 64; l++) if (FM.nb[l]) { const size_t nr = (size_t) FM.nb[l]*256; flast = l; bad += !!alloc(&d_cst[l], nr * 8) + !!alloc(&d_perm[l], nr * 2); if (!bad) bad += !!up(d_cst[l], FM.cst[l], nr * 8) + !!up(d_perm[l], FM.perm[l], nr * 2); }
     void * h = 0, * u = 0; RG = fn_layout(FN_NT).size; bad += !!alloc(&d_side, (size_t) 2 * FN_F * 4) + !!alloc(&d_rr, (size_t) FN_RG * FN_NT * 4) + !!alloc(&d_st, (size_t) 256) + !!host(&h, RG * FN_RG, 2) + !!host(&u, (size_t) 4096, 2); if (!bad) bad += !!hdp(&ho_d, h, 0) + !!hdp(&be_d, u, 0) + !!mset(d_st, 0u, (size_t) 64);
     if (bad) { fprintf(stderr, "MUSE_FINE: GPU のメモリが足りません\n"); fflush(stderr); ExitProcess(79); }
     memset(h, 0, RG * FN_RG); memset(u, 0, 4096); fn_start((uint8_t *) h, (fn_bell *) u); if (GetEnvironmentVariableA("MUSE_FINE_GAIN", o, sizeof o)) gain = (float) atof(o); if (GetEnvironmentVariableA("MUSE_FINE_LONG", o, sizeof o)) glong = (float) atof(o);
@@ -128,16 +128,16 @@ static void fine_setup(HMODULE m, void * mod, cu_get_t get) {
     CreateThread(0, 0, fine_logger, 0, 0, 0);
     fine = n; note("fine %s%d\n", set ? "" : "(no idle hook) ", n);
 }
-static int layer_of(const void * w) { for (int i = 0; i < nlw; i++) if (LW[i].p == w) return LW[i].l; if (nlw >= 128) return -1; int lo = 64; for (int l = 0; l < 64; l++) if (FM.rows[l] && l < lo) lo = l; LW[nlw].p = w; LW[nlw].l = lo + nlw/2; return LW[nlw++].l; }  // はじめて出てきた順に、2枚で1層
+static int layer_of(const void * w) { for (int i = 0; i < nlw; i++) if (LW[i].p == w) return LW[i].l; if (nlw >= 128) return -1; int lo = 64; for (int l = 0; l < 64; l++) if (FM.nb[l] && l < lo) lo = l; LW[nlw].p = w; LW[nlw].l = lo + nlw/2; return LW[nlw++].l; }  // はじめて出てきた順に、2枚で1層
 static void fine_tap(const void * w, const void * w2, int nt, void * st) {  // FFN の1枚目の掛け算の直前。w: gate、w2: いっしょに計算するときの up
     const int l = layer_of(w); if (w2) layer_of(w2); if (cj.on && l == cj.layer) return;  // 2枚目
-    cj.on = 0; if (l < 0 || l >= 64 || !FM.rows[l] || nt < 1 || nt > FN_NT || yin.nt != nt || !yin.x) { note("fine skipped %s%d\n", "", l*10000 + nt*100 + yin.nt); return; }
+    cj.on = 0; if (l < 0 || l >= 64 || !FM.nb[l] || nt < 1 || nt > FN_NT || yin.nt != nt || !yin.x) { note("fine skipped %s%d\n", "", l*10000 + nt*100 + yin.nt); return; }
     cj.on = 1; cj.layer = l; cj.nt = nt; cj.h = (size_t) (l % FN_RG) * RG; cj.L = fn_layout(nt);
     const void * x = yin.x; unsigned long long hy = ho_d + cj.h + cj.L.y, ht = ho_d + cj.h + cj.L.tag; long long s = yin.s; float idy = 1.0f/FM.dy[l]; uint32_t job = (uint32_t) l | (uint32_t) nt << 8; void * p[8] = { &x, &hy, &ht, &s, &idy, &d_st, &be_d, &job }; go_(fk[0], 26, (unsigned) nt, 256, st, p);
 }
 static void fine_pick(const void * g, const void * u, void * st) {
-    if (!cj.on) return; unsigned long long tb = ho_d + cj.h + cj.L.tab, li = ho_d + cj.h + cj.L.list, c = d_cst[cj.layer]; int nt = cj.nt, sd = FN_F, cap = cj.L.cap; float tau = FM.tau[cj.layer]*gain*(nt > 8 ? glong : 1.0f);
-    void * p[10] = { &g, &u, &c, &li, &tb, &nt, &sd, &cap, &tau, &d_st }; go_(fk[1], FN_NB, 1, 256, st, p); made = cj; cj.on = 0;
+    if (!cj.on) return; unsigned long long tb = ho_d + cj.h + cj.L.tab, li = ho_d + cj.h + cj.L.list, c = d_cst[cj.layer], pm = d_perm[cj.layer]; int nt = cj.nt, sd = FN_F, cap = cj.L.cap; float tau = FM.tau[cj.layer]*gain*(nt > 8 ? glong : 1.0f);
+    void * p[11] = { &g, &u, &c, &pm, &li, &tb, &nt, &sd, &cap, &tau, &d_st }; go_(fk[1], (unsigned) FM.nb[cj.layer], 1, 256, st, p); made = cj; cj.on = 0;
 }
 static void fine_add(const void * x, int nt, void * st) {
     pend.on = 0; if (pend.nt != nt) { note("fine dropped %s%d\n", "", pend.nt*100 + nt); return; }

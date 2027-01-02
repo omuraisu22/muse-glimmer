@@ -12,8 +12,8 @@ double fn_bench(int layer, int nt, const int8_t * y, const fn_tab * tab, const f
     if (!ho) { ho = aligned_alloc(4096, fn_layout(FN_NT).size * FN_RG); memset(ho, 0, fn_layout(FN_NT).size * FN_RG); be = aligned_alloc(4096, 4096); memset(be, 0, 4096); fn_start(ho, be); }
     pthread_t t[FN_TH]; atomic_store(&stop_, 0); for (int i = 0; i < nth; i++) pthread_create(t + i, 0, th, (void *) (long) i); struct timespec a, b; const fn_lay L = fn_layout(nt); uint8_t * H = ho + (layer % FN_RG) * fn_layout(FN_NT).size; double s = 0;
     for (int r = 0; r < rep; r++) {
-        const uint32_t n = ++seq_; memcpy(H + L.y, y, (size_t) nt * FN_E); memcpy(H + L.list, list, (size_t) nl * 8); fn_tab * T = (fn_tab *) (H + L.tab); for (int i = 0; i < FN_NB; i++) { T[i].at = tab[i].at; T[i].n = tab[i].n; }
-        clock_gettime(CLOCK_MONOTONIC, &a); atomic_thread_fence(memory_order_seq_cst); for (int i = 0; i < nt * 26; i++) ((volatile uint32_t *) (H + L.tag))[i] = n; be[n % FN_BELL].job = layer | nt << 8; be[n % FN_BELL].seq = n; for (int i = FN_NB - 1; i >= 0; i--) T[i].seq = n;
+        const uint32_t n = ++seq_; memcpy(H + L.y, y, (size_t) nt * FN_E); memcpy(H + L.list, list, (size_t) nl * 8); fn_tab * T = (fn_tab *) (H + L.tab); for (int i = 0; i < FM.nb[layer]; i++) { T[i].at = tab[i].at; T[i].n = tab[i].n; }
+        clock_gettime(CLOCK_MONOTONIC, &a); atomic_thread_fence(memory_order_seq_cst); for (int i = 0; i < nt * 26; i++) ((volatile uint32_t *) (H + L.tag))[i] = n; be[n % FN_BELL].job = layer | nt << 8; be[n % FN_BELL].seq = n; for (int i = FM.nb[layer] - 1; i >= 0; i--) T[i].seq = n;
         while (*(volatile uint32_t *) (H + L.done) != n) _mm_pause(); clock_gettime(CLOCK_MONOTONIC, &b); s += (b.tv_sec - a.tv_sec)*1e3 + (b.tv_nsec - a.tv_nsec)/1e6;
     }
     memcpy(out, H + L.out, (size_t) nt * FN_E * 4); atomic_store(&stop_, 1); for (int i = 0; i < nth; i++) pthread_join(t[i], 0); return s/rep;
