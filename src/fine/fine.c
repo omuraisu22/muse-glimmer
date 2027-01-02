@@ -84,7 +84,7 @@ static void flush16(int16_t * s, float S, int sum, float * acc) {
 }
 // ---- 先回り: GPU が gate と up を計算しているあいだ、CPU は入力 y をもう持っているので、よく選ばれる行から順に、足りない分 (y との掛け算) を計算しておく。選ばれたら、その答えを使う
 #define PP 8  // 1回に取る行の数
-static int32_t PG[FN_F], PU[FN_F]; static volatile uint32_t PF[FN_F / PP + 1];  // 答えと、計算し終わった仕事の番号
+static int32_t PG[4][FN_F], PU[4][FN_F]; static volatile uint32_t PF[4][FN_F / PP + 1];  // 答えと、計算し終わった仕事の番号。場所は仕事の番号 % 4 で分ける (長く止まっていたスレッドが、あとの仕事の答えを上書きしないように)
 
 #define GRP 80  // s16 があふれない数
 // まず gate と up の足りない分を計算して、出力の直しが大きい部品だけ、down の行を読んで足す
@@ -92,13 +92,14 @@ void fn_part(int layer, const fn_ent * e, int n, const int8_t * y, const int32_t
     const uint8_t * R = FM.ra[layer], * D = FM.rd[layer]; const float dy = FM.dy[layer], cut = FM.cut[layer]; static const uint8_t zero[1664] __attribute__((aligned(64)));
     int16_t s[FN_E] __attribute__((aligned(64))); memset(s, 0, sizeof s);
 #define RW(i) (R + (size_t) e[i].j * FN_RA)
-#define HAVE(i) (pre && PF[e[i].j / PP] == pre)
+    const int32_t * pg = PG[pre & 3], * pu = PU[pre & 3]; const volatile uint32_t * pf = PF[pre & 3];
+#define HAVE(i) (pre && pf[e[i].j / PP] == pre)
     for (int i = 0; i < n && i < 2; i++) if (!HAVE(i)) fetch(RW(i), 0, FN_RA);
     for (int i = 0; i < n; ) {
         const int t = e[i].t; int m = 0; float h[GRP], mx = 0; const uint8_t * r[GRP + 3]; const int8_t * yt = y + (size_t) t * FN_E; const float ysum = 1.5f * (float) ys[t];
         for (; i < n && e[i].t == t && m < GRP; i++) {
             if (i + 2 < n && !HAVE(i + 2)) fetch(RW(i + 2), 0, FN_RA);
-            const uint8_t * p = RW(i); const float * sc = (const float *) p; int32_t g, u; if (HAVE(i)) { atomic_thread_fence(memory_order_acquire); g = PG[e[i].j]; u = PU[e[i].j]; } else dot2(p + OG, p + OU, yt, &g, &u);
+            const uint8_t * p = RW(i); const float * sc = (const float *) p; int32_t g, u; if (HAVE(i)) { atomic_thread_fence(memory_order_acquire); g = pg[e[i].j]; u = pu[e[i].j]; } else dot2(p + OG, p + OU, yt, &g, &u);
             const __m128 au = _mm_cvtph_ps(_mm_cvtsi32_si128((int) e[i].a | (int) e[i].u << 16)); const float a0 = _mm_cvtss_f32(au), u0 = _mm_cvtss_f32(_mm_movehdup_ps(au));
             const float a1 = a0 + sc[0]*dy*((float) g - ysum), u1 = u0 + sc[1]*dy*((float) u - ysum), d = (silu(a1)*u1 - silu(a0)*u0)*sc[2], w = fabsf(d);
             if (w > cut) { h[m] = d; mx = fmaxf(mx, w); r[m] = D + (size_t) e[i].j * FN_RD; fetch(r[m++], 0, FN_RD); }
@@ -146,8 +147,8 @@ void fn_idle(int ith) {
     for (int i = 0; i < nt*26; i++) while (tag[i] != n) { if (GONE) return; _mm_pause(); }
     atomic_thread_fence(memory_order_acquire);
     if (nt == 1) while (tab[nb - 1].seq != n && (p = take(&Q[z].pcur, n, nb*256, PP, PP, &sz)) >= 0) {  // 先回り
-        const uint8_t * r = FM.ra[l] + (size_t) p * FN_RA; for (int k = 0; k < sz; k++, r += FN_RA) { if (k + 2 < sz) fetch(r + 2*FN_RA, 0, FN_RA); dot2(r + OG, r + OU, y, &PG[p + k], &PU[p + k]); }
-        atomic_thread_fence(memory_order_release); PF[p / PP] = n; if (GONE) return;
+        const uint8_t * r = FM.ra[l] + (size_t) p * FN_RA; for (int k = 0; k < sz; k++, r += FN_RA) { if (k + 2 < sz) fetch(r + 2*FN_RA, 0, FN_RA); dot2(r + OG, r + OU, y, &PG[n & 3][p + k], &PU[n & 3][p + k]); }
+        atomic_thread_fence(memory_order_release); PF[n & 3][p / PP] = n; if (GONE) return;
     } at[0] = 0; for (int b = 0; b < nb; b++) { while (tab[b].seq != n) { if (GONE) return; _mm_pause(); } at[b + 1] = at[b] + (int) tab[b].n; }
     atomic_thread_fence(memory_order_acquire); const int N = at[nb]; int mine = 0, b = 0; int32_t ys[FN_NT];
     while ((p = take(&Q[z].cur, n, N, 8, nt == 1 ? 64 : 1024, &sz)) >= 0) {
