@@ -96,6 +96,51 @@ class Load:
         return Fine(c), tau, cut
 
 
+class Clean(torch.autograd.Function):
+    """倍率の学習 (glimmer_learn.py) で使う「清書」。Fine.run と同じ計算で、後ろ向きの計算もできる。RAM に置く部品の分だけを扱う。
+    覚えておく量を減らすため、途中の値は後ろ向きのときに計算しなおす。部品の選び方と、入力の丸めは、そのまま通す"""
+
+    @staticmethod
+    def pack(f, l):  # f: Load。返り値: その層の中身
+        tau, dy, cut, nr, at = f.t[l]; o = layout(nr)
+        with open(f.f.name, "rb", buffering=0) as h:
+            h.seek(at); b = np.empty(o[3], np.uint8); m, g = memoryview(b), 0
+            while g < len(b):
+                g += h.readinto(m[g:g + (32 << 20)])
+        return tau, dy, cut, nr, o, torch.from_numpy(b)
+
+    @staticmethod
+    def open(q):
+        tau, dy, cut, nr, o, b = q; cst = b[:nr * 8].view(torch.float32).view(nr, 2).to(DEV); pm = torch.from_numpy(b[o[0]:o[0] + nr * 2].numpy().view(np.uint16).astype(np.int64)).to(DEV); a, d = b[o[1]:o[1] + nr * RA].view(nr, RA).to(DEV), b[o[2]:o[2] + nr * RD].view(nr, RD).to(DEV); sc = a[:, :12].contiguous().view(torch.float32)
+        c = {"tau": tau, "cut": cut, "dy": dy, "pm": pm, "ca": cst[:, 0].contiguous(), "cu": cst[:, 1].contiguous(), "tg": sc[:, 0].contiguous(), "tu": sc[:, 1].contiguous(), "td": sc[:, 2].contiguous()}
+        for k, v in (("g", a[:, 64:1728]), ("u", a[:, 1728:3392]), ("d", d)):
+            w = torch.empty((nr, E), dtype=BF, device=DEV)
+            for i in range(0, nr, 4096):
+                t = v[i:i + 4096].reshape(-1, 52, 32); w[i:i + 4096] = (torch.stack([t >> 2 * j & 3 for j in range(4)], 2).view(len(t), E).to(BF) - 1.5)
+            c[k] = w
+        return c
+
+    @staticmethod
+    def parts(c, y, a, u):  # y: 入力、a・u: GPU の答え (RAM に置く部品の分だけ)
+        q = (had(y * rmk.SG[E], 1) / c["dy"]).round().clamp(-127, 127); a1, u1 = a + lin(q, c["g"]) * (c["tg"] * c["dy"]), u + lin(q, c["u"]) * (c["tu"] * c["dy"]); s0, s1 = F.silu(a), F.silu(a1); d = s1 * u1 - s0 * u; sg = torch.sigmoid(a)
+        return a1, u1, s0, s1, d * ((((sg + a * sg * (1 - sg)) * u) ** 2 * c["ca"] + s0 ** 2 * c["cu"] >= c["tau"]) & ((d * c["td"]).abs() > c["cut"]))
+
+    @staticmethod
+    def forward(ctx, y, a, u, c):
+        ctx.s, o = (y.detach(), a.detach(), u.detach(), c), torch.empty_like(y)
+        for i in range(0, len(y), 512):
+            o[i:i + 512] = had(lin(Clean.parts(c, y[i:i + 512], a[i:i + 512][:, c["pm"]], u[i:i + 512][:, c["pm"]])[4] * c["td"], c["d"].T), 1) * rmk.SG[E]
+        return o
+
+    @staticmethod
+    def backward(ctx, g):
+        y, a, u, c = ctx.s; gy, ga, gu, S = torch.empty_like(y), torch.zeros_like(a), torch.zeros_like(u), g.abs().amax().clamp_min(1e-30); ds = lambda v: (lambda t: t * (1 + v * (1 - t)))(torch.sigmoid(v))
+        for i in range(0, len(y), 512):
+            a0, u0 = a[i:i + 512][:, c["pm"]], u[i:i + 512][:, c["pm"]]; a1, u1, s0, s1, d = Clean.parts(c, y[i:i + 512], a0, u0); gd = lin(had(g[i:i + 512] / S * rmk.SG[E], 1), c["d"]) * c["td"] * (d != 0); A, U = gd * ds(a1) * u1, gd * s1
+            gy[i:i + 512] = had(lin(A * c["tg"], c["g"].T) + lin(U * c["tu"], c["u"].T), 1) * rmk.SG[E] * S; ga[i:i + 512].index_add_(1, c["pm"], (A - gd * ds(a0) * u0) * S); gu[i:i + 512].index_add_(1, c["pm"], (U - gd * s0) * S)
+        return gy, ga, gu, None
+
+
 def make(l, H, T8, A, g, ys):
     """H: 回転した入力の関係。ys: 入力の見本"""
     nm = lambda x: f"blk.{l}.{x}.weight"; SG, pn = rmk.SG[E], g["post_ffw_norm"]; fac = None if QUICK else factor(H); c, r = {}, {}; t = had(ys[:4096] * SG, 1)
