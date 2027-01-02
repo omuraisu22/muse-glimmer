@@ -259,6 +259,8 @@ def bat():
     e, cmd = read_bat(name)
     log = L.LOOP / "bat-test.log"
     cmd = re.sub(r"--log-file \S+", lambda _: f"--log-file {log}", cmd)
+    if env("TR_NODRAFT", "") == "1":  # 下書きなしで、1語ずつの速さだけを見る
+        cmd = re.sub(r"--spec-\S+ \S+|-lcd \S+", "", cmd)
     m0 = mem(); p = subprocess.Popen(cmd, env=e, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     u = "http://127.0.0.1:8080"
     try:
