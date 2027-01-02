@@ -95,12 +95,12 @@ __declspec(dllexport) void __cudaRegisterFunction(void ** h, const char * host, 
 //   FFN の入力を CPU に渡す (fn_tap) → gate と up を計算 → 誤差が大きそうな部品を選ぶ (fn_pick) → down を計算 → 出力の大きさを覚える (fn_rms)
 //   → そのあいだに CPU が足りない分を計算 → 次の層の FFN の入力を作る直前に足す (fn_add)。最後の2つの層は、次の正規化の直前に足す。MUSE_FINE_NOW=1 なら、どの層も FFN のすぐあと (次の正規化の直前) に足す
 //   ggml は、GPU の計算の並びを録画して、次の語からはそのまま再生する。だから、ここで渡す場所や数は、いつ再生しても同じ意味になるものだけにする
-static int fine, flast, mm_last, nlw; static void * fk[4]; static unsigned long long d_cst[64], d_perm[64], d_side, d_rr, d_st, ho_d, be_d; static size_t RG; static float gain = 1.0f, glong = 4.0f; static int fnow; static volatile uint32_t * hs_;
+static int fine, flast, mm_last, nlw; static void * fk[5]; static unsigned long long d_cst[64], d_perm[64], d_side, d_rr, d_st, ho_d, be_d; static size_t RG; static float gain = 1.0f, glong = 4.0f; static int fnow; static volatile uint32_t * hs_;
 static struct { const void * p; int l; } LW[128];
 static struct { const float * x; long long s; int nt; } yin;
 static struct { int on, layer, nt; size_t h; fn_lay L; } cj, made, pend;  // いま作っている仕事、FFN の出口を待っているもの、足すのを待っているもの
 typedef int (__stdcall *cu_any_t)();
-static int go_(void * k, unsigned gx, unsigned gy, unsigned bx, void * st, void ** p) { if (pn_) { static const char * nm[4] = { "fn_tap", "fn_pick", "fn_rms", "fn_add" }; for (int i = 0; i < 4; i++) if (fk[i] == k) prof(nm[i], gx, gy, st); } const int e = cu_launch(k, gx, gy, 1, bx, 1, 1, 0, st, p, 0); if (e) { note("fine launch failed %s%d\n", "", e); fine = 0; } return e; }
+static int go_(void * k, unsigned gx, unsigned gy, unsigned bx, void * st, void ** p) { if (pn_) { static const char * nm[5] = { "fn_tap", "fn_pick", "fn_rms", "fn_add", "fn_flag" }; for (int i = 0; i < 5; i++) if (fk[i] == k) prof(nm[i], gx, gy, st); } const int e = cu_launch(k, gx, gy, 1, bx, 1, 1, 0, st, p, 0); if (e) { note("fine launch failed %s%d\n", "", e); fine = 0; } return e; }
 // CPU の手伝い。ふだんは、ggml のスレッドが、次の仕事を待つあいだに計算する (muse_set_idle)。質問をまとめて読むときは、ggml のスレッドは寝ているので、自分のスレッドを起こす
 #define NHELP 12
 static int fth = 64; static volatile LONG hook_n[16 * 16], hon; static HANDLE hev; static DWORD WINAPI fine_logger(LPVOID a);
@@ -118,12 +118,12 @@ static DWORD WINAPI guard(LPVOID a) {
 static void fine_setup(HMODULE m, void * mod, cu_get_t get) {
     char p[1024], o[32]; const DWORD z = GetEnvironmentVariableA("MUSE_FINE", p, sizeof p); if (!z || z >= sizeof p) return;
     cu_any_t alloc = (cu_any_t) GetProcAddress(m, "cuMemAlloc_v2"), host = (cu_any_t) GetProcAddress(m, "cuMemHostAlloc"), hdp = (cu_any_t) GetProcAddress(m, "cuMemHostGetDevicePointer_v2"), up = (cu_any_t) GetProcAddress(m, "cuMemcpyHtoD_v2"), mset = (cu_any_t) GetProcAddress(m, "cuMemsetD32_v2");
-    static const char * fn[4] = { "fn_tap", "fn_pick", "fn_rms", "fn_add" }; int bad = !alloc || !host || !hdp || !up || !mset; for (int i = 0; i < 4; i++) bad += !!get(&fk[i], mod, fn[i]);
+    static const char * fn[5] = { "fn_tap", "fn_pick", "fn_rms", "fn_add", "fn_flag" }; int bad = !alloc || !host || !hdp || !up || !mset; for (int i = 0; i < 5; i++) bad += !!get(&fk[i], mod, fn[i]);
     const int n = bad ? 0 : fn_open(p); if (!n) { fprintf(stderr, "MUSE_FINE: %s を読めません\n", p); fflush(stderr); ExitProcess(79); }
     for (int l = 0; l < 64; l++) if (FM.nb[l]) { const size_t nr = (size_t) FM.nb[l]*256; flast = l; bad += !!alloc(&d_cst[l], nr * 8) + !!alloc(&d_perm[l], nr * 2); if (!bad) bad += !!up(d_cst[l], FM.cst[l], nr * 8) + !!up(d_perm[l], FM.perm[l], nr * 2); }
     void * h = 0, * u = 0; RG = fn_layout(FN_NT).size; bad += !!alloc(&d_side, (size_t) 2 * FN_F * 4) + !!alloc(&d_rr, (size_t) FN_RG * FN_NT * 4) + !!alloc(&d_st, (size_t) 256) + !!host(&h, RG * FN_RG, 2) + !!host(&u, (size_t) 4096, 2); if (!bad) bad += !!hdp(&ho_d, h, 0) + !!hdp(&be_d, u, 0) + !!mset(d_st, 0u, (size_t) 64);
     if (bad) { fprintf(stderr, "MUSE_FINE: GPU のメモリが足りません\n"); fflush(stderr); ExitProcess(79); }
-    hs_ = (volatile uint32_t *) u + 512; if (GetEnvironmentVariableA("MUSE_FINE_NOW", o, sizeof o)) fnow = atoi(o); if (GetEnvironmentVariableA("MUSE_FINE_AHEAD", o, sizeof o)) fn_ahead = atoi(o); if (GetEnvironmentVariableA("MUSE_FINE_THREADS", o, sizeof o)) fth = atoi(o); memset(h, 0, RG * FN_RG); memset(u, 0, 4096); fn_start((uint8_t *) h, (fn_bell *) u); if (GetEnvironmentVariableA("MUSE_FINE_GAIN", o, sizeof o)) gain = (float) atof(o); if (GetEnvironmentVariableA("MUSE_FINE_LONG", o, sizeof o)) glong = (float) atof(o);
+    hs_ = (volatile uint32_t *) u + FN_HS/4; if (GetEnvironmentVariableA("MUSE_FINE_WAIT", o, sizeof o)) fn_hard = !atoi(o); if (GetEnvironmentVariableA("MUSE_FINE_NOW", o, sizeof o)) fnow = atoi(o); if (GetEnvironmentVariableA("MUSE_FINE_AHEAD", o, sizeof o)) fn_ahead = atoi(o); if (GetEnvironmentVariableA("MUSE_FINE_THREADS", o, sizeof o)) fth = atoi(o); memset(h, 0, RG * FN_RG); memset(u, 0, 4096); fn_start((uint8_t *) h, (fn_bell *) u); if (GetEnvironmentVariableA("MUSE_FINE_GAIN", o, sizeof o)) gain = (float) atof(o); if (GetEnvironmentVariableA("MUSE_FINE_LONG", o, sizeof o)) glong = (float) atof(o);
     HMODULE c = GetModuleHandleA("ggml-cpu-alderlake.dll"); void (*set)(void (*)(int), int (*)(void)) = c ? (void *) GetProcAddress(c, "muse_set_idle") : 0; if (set) set(hook, fn_busy);
     hev = CreateEventA(0, TRUE, FALSE, 0); for (int i = 0; i < NHELP; i++) CreateThread(0, 0, helper, (LPVOID) (intptr_t) i, 0, 0); HANDLE g = CreateThread(0, 0, guard, 0, 0, 0); if (g) SetThreadPriority(g, THREAD_PRIORITY_HIGHEST);
     CreateThread(0, 0, fine_logger, 0, 0, 0);
@@ -142,8 +142,9 @@ static void fine_pick(const void * g, const void * u, void * st) {
 }
 static void fine_add(const void * x, int nt, void * st) {
     pend.on = 0; if (pend.nt != nt) { note("fine dropped %s%d\n", "", pend.nt*100 + nt); return; }
-    unsigned long long h = ho_d + pend.h + pend.L.out, d = ho_d + pend.h + pend.L.done, rr = d_rr + (size_t) (pend.layer % FN_RG) * FN_NT * 4; long long s = FN_E; uint32_t lim = 3000000; unsigned long long hs = be_d + 2048; void * p[8] = { &x, &h, &d, &rr, &s, &d_st, &lim, &hs }; go_(fk[3], 26, (unsigned) nt, 256, st, p);
+    unsigned long long h = ho_d + pend.h + pend.L.out, d = ho_d + pend.h + pend.L.done, rr = d_rr + (size_t) (pend.layer % FN_RG) * FN_NT * 4; long long s = FN_E; uint32_t lim = 3000000; unsigned long long hs = be_d + FN_HS; void * p[8] = { &x, &h, &d, &rr, &s, &d_st, &lim, &hs }; go_(fk[3], 26, (unsigned) nt, 256, st, p);
 }
+static void fine_flag(void * st) { if (!pend.on || fnow) return; unsigned long long hs = be_d + FN_HS; void * p[2] = { &d_st, &hs }; go_(fk[4], 1, 1, 32, st, p); }  // 次の層の注意の出口の計算の直前 (足すのは、その 60us くらいあと)
 static void fine_norm(int kind, void ** a, int nt, void * st) {  // 正規化の直前
     if (*(int *) a[2] != FN_E) return; const void * x = *(const void **) a[0];
     if (kind == 2 && mm_last == 'D' && made.on) {  // FFN の出口
@@ -173,7 +174,7 @@ static void out_scan(const void * x, int n, void * st) {  // 最後の正規化�
     for (int j = 0; j < n && !e; ) { const int k = n - j >= 4 ? 4 : n - j >= 2 ? 2 : 1; unsigned long long z = on_z + (size_t) 4912*j, o = on_lg + (size_t) outV*4*j; void * q[5] = { &on_B, &z, &on_rs, &o, &outV }; if (pn_) prof("fn_os", (unsigned) k, 1, st); e = cu_launch(ok_[k == 4 ? 3 : k], (unsigned) (outV + 255)/256, 1, 1, 256, 1, 1, 0, st, q, 0); j += k; }
     if (e) { note("gout launch failed %s%d\n", "", e); gout = 0; }
 }
-static void fine_log(void) { static double t; double r[6]; fn_stat(r); if (r[0] - t < 2000) return; static double z[6]; note("fine: %s%d jobs", "", (int) r[0]); note(", %s%d picked/word", "", (int) ((r[1] - z[1])/(r[2] - z[2]))); note(", %s%d us/job", "", (int) ((r[3] - z[3])/(r[0] - z[0]))); { static uint32_t w[2]; const uint32_t a = hs_[0], b = hs_[1]; note(", GPU waits %s%d us/job", "", (int) ((a - w[0])*0.128/(r[0] - z[0]))); note(" in %s%d%% of jobs", "", (int) (100.0*(b - w[1])/(r[0] - z[0]))); w[0] = a; w[1] = b; } note(", %s%d rows ahead", "", (int) ((r[5] - z[5])/(r[0] - z[0]))); note(", %s%d.x threads\n", "", (int) ((r[4] - z[4])/(r[0] - z[0]))); memcpy(z, r, sizeof z); t = r[0]; }
+static void fine_log(void) { static double t; double r[11]; fn_stat(r); if (r[0] - t < 2000) return; static double z[11]; note("fine: %s%d jobs", "", (int) r[0]); note(", %s%d picked/word", "", (int) ((r[1] - z[1])/(r[2] - z[2]))); note(", %s%d us/job", "", (int) ((r[3] - z[3])/(r[0] - z[0]))); { static uint32_t w[2]; const uint32_t a = hs_[0], b = hs_[1]; note(", GPU waits %s%d us/job", "", (int) ((a - w[0])*0.128/(r[0] - z[0]))); note(" in %s%d%% of jobs", "", (int) (100.0*(b - w[1])/(r[0] - z[0]))); w[0] = a; w[1] = b; } note(", %s%d rows ahead", "", (int) ((r[5] - z[5])/(r[0] - z[0]))); note(", %s%d.x threads\n", "", (int) ((r[4] - z[4])/(r[0] - z[0]))); { const double k = r[7] - z[7] > 0 ? r[7] - z[7] : 1; note("    gave up %s%d%%", "", (int) (100*(r[6] - z[6])/(r[1] - z[1] + 1))); note("; single words: %s%d%% of jobs", "", (int) (100*(r[7] - z[7])/(r[0] - z[0]))); note(", %s%d picked", "", (int) ((r[9] - z[9])/k)); note(", gave up %s%d", "", (int) ((r[10] - z[10])/k)); note(", %s%d us\n", "", (int) ((r[8] - z[8])/k)); } memcpy(z, r, sizeof z); t = r[0]; }
 static DWORD WINAPI fine_logger(LPVOID a) { (void) a; for (;;) { Sleep(1000); fine_log(); } return 0; }
 static void setup(void) {
     char p[1024]; DWORD n = GetEnvironmentVariableA("MUSE_TR", p, sizeof p); int s = -1;
@@ -257,7 +258,7 @@ __declspec(dllexport) int cudaLaunchKernel(const void * f, dim3 g, dim3 b, void 
             const fusion_t * u = (const fusion_t *) a[3]; const int fu = K[i].fused, t = K[i].type == 19 ? 0 : K[i].type == 16 ? 1 : 2;
             if (g.y != 1 || g.z != 1 || *(void **) a[2] || *(int *) a[5] || u->x_bias || u->gate_bias || u->x_scale || u->gate_scale || u->shared_up || (fu && (!u->gate || K[i].nc != 1))) { fprintf(stderr, "MUSE_TR: この形の計算はまだありません: %s\n", K[i].name); fflush(stderr); ExitProcess(78); }
             const void * x = *(void **) a[0], * y = *(void **) a[1], * gate = fu ? u->gate : 0; void * dst = *(void **) a[4]; const int nx = *(int *) a[6], nr = *(int *) a[7], n = K[i].nc, wide = nx > 8192, sm_ = n == 1 && !fu && !wide && nr <= 8192;
-            int bpr = *(int *) a[9], nch = nx / 32, sy = *(int *) a[10], sd = *(int *) a[11], glu = fu ? u->glu_op : 0, nw = (nch + 31) / 32, e = 0; const int lim = wide ? WIDE : 8; const int isf = fine && nx == FN_E && nr == FN_F; unsigned long long side = isf && fu ? d_side : 0; if (isf) fine_tap(fu ? gate : x, fu ? x : 0, n, stream); if (gout && nx == FN_E && nr == FN_F) ffn_seen(fu ? gate : x, fu ? x : 0); mm_last = nx == 4096 ? 'O' : nx > 8192 ? 'D' : nr == FN_F ? 'F' : 'Q';
+            int bpr = *(int *) a[9], nch = nx / 32, sy = *(int *) a[10], sd = *(int *) a[11], glu = fu ? u->glu_op : 0, nw = (nch + 31) / 32, e = 0; const int lim = wide ? WIDE : 8; const int isf = fine && nx == FN_E && nr == FN_F; unsigned long long side = isf && fu ? d_side : 0; if (isf) fine_tap(fu ? gate : x, fu ? x : 0, n, stream); if (gout && nx == FN_E && nr == FN_F) ffn_seen(fu ? gate : x, fu ? x : 0); mm_last = nx == 4096 ? 'O' : nx > 8192 ? 'D' : nr == FN_F ? 'F' : 'Q'; if (fine && mm_last == 'O') fine_flag(stream);
             for (int j = 0; j < n && !e; j += lim) {
                 const int nc = n - j < lim ? n - j : lim; const char * yj = (const char *) y + (size_t) j*sy*36; float * dj = (float *) dst + (size_t) j*sd;
                 void * p[10] = { &x, &gate, &yj, &dj, &bpr, &nch, &sy, &sd, &glu, &side };
@@ -269,7 +270,7 @@ __declspec(dllexport) int cudaLaunchKernel(const void * f, dim3 g, dim3 b, void 
             return 0;
         }
         if (K[i].type > 16 && !all) break;
-        if (K[i].mmq && all && is_ours(*(int *) a[15] * 256, *(int *) a[13])) { const int nx = *(int *) a[15] * 256, nr = *(int *) a[13]; if (fine && nx == FN_E && nr == FN_F) fine_tap(*(const void **) a[0], 0, yin.nt, stream); if (gout && nx == FN_E && nr == FN_F) ffn_seen(*(const void **) a[0], 0); mm_last = nx == 4096 ? 'O' : nx > 8192 ? 'D' : nr == FN_F ? 'F' : 'Q'; }
+        if (K[i].mmq && all && is_ours(*(int *) a[15] * 256, *(int *) a[13])) { const int nx = *(int *) a[15] * 256, nr = *(int *) a[13]; if (fine && nx == FN_E && nr == FN_F) fine_tap(*(const void **) a[0], 0, yin.nt, stream); if (gout && nx == FN_E && nr == FN_F) ffn_seen(*(const void **) a[0], 0); mm_last = nx == 4096 ? 'O' : nx > 8192 ? 'D' : nr == FN_F ? 'F' : 'Q'; if (fine && mm_last == 'O') fine_flag(stream); }
         if (!(K[i].nc ? is_ours(*(int *) a[6], *(int *) a[7]) : K[i].mmq ? is_ours(*(int *) a[15] * 256, *(int *) a[13]) : 0)) break;
         if (K[i].nc && g.y == 1 && g.z == 1 && (K[i].nc <= 4 || *(int *) a[6] <= 8192) && (K[i].fused ? fastg : fast[K[i].nc])) {  // 速い計算が使える形か
             const fusion_t * u = (const fusion_t *) a[3]; const int nx = *(int *) a[6], nr = *(int *) a[7], type = *(int *) a[5], fu = K[i].fused;

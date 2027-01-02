@@ -12,7 +12,7 @@
 #define FN_BELL 256
 #define FN_RG 4         // 受け渡しの場所の数。層の番号 % 4 の場所を使う (答えを足し終わってから次の層に進むので、ぶつからない)
 typedef struct { uint16_t j, t, a, u; } fn_ent;  // 部品の行の番号 (よく選ばれる順)、何語目か、GPU の gate と up の答え (半精度)
-typedef struct { uint32_t at, n; volatile uint32_t seq; uint32_t pad; } fn_tab;  // まとまりごとの、リストの中の場所と数。seq が仕事の番号になったら、読んでよい
+typedef struct { uint32_t at, n; volatile uint32_t seq; uint32_t pad; } fn_tab;  // まとまりごとの、リストの中の場所と数 (下の16bit: 全部の数、上の16bit: そのうち、先に並んでいる大事なものの数)。seq が仕事の番号になったら、読んでよい
 typedef struct { volatile uint32_t job, seq; } fn_bell;  // GPU が仕事を始めた知らせ。job: 層 | 語数 << 8
 typedef struct { size_t done, tag, tab, list, out, y, size; int cap; } fn_lay;  // 受け渡しの場所の中の並び。done: 終わった仕事の番号、tag: y の 256個ごとの、書き終わった印 (語数 × 26)、cap: まとまり1つ・1語あたりの上限
 static inline fn_lay fn_layout(int nt) {
@@ -23,8 +23,10 @@ typedef struct { int n, nb[64]; const uint8_t * ra[64], * rd[64], * re[64]; cons
 extern fn_model FM;
 int fn_open(const char * path);                       // ファイルを読んで、メモリに固定する。返り値: 層の数 (だめなら 0)
 void fn_part(int layer, const fn_ent * e, int n, const int8_t * y, const int32_t * ys, float * acc, char * used, uint32_t pre);  // リストの n個の分を acc (語数 × E) に足す。pre: 先に計算してある行を使ってよい仕事の番号 (0 なら使わない)
-void fn_start(uint8_t * host, fn_bell * bell);        // 受け渡しの場所 (4つ分) と、知らせの場所
+#define FN_HS 2048  // 知らせの場所の中の、GPU が書く数の場所。0・1: 待った時間と回数、4: 「もうすぐ足す」仕事の番号
+void fn_start(uint8_t * host, fn_bell * bell);        // 受け渡しの場所 (4つ分) と、知らせの場所 (4096 バイト)
+extern int fn_hard;                                   // 1 なら、「もうすぐ足す」の知らせが来たら、残りをあきらめて、そこまでの分を出す (GPU を待たせない)
 extern int fn_ahead;                                  // 先回りして計算しておく行の数の上限 (0 なら、先回りしない)
 void fn_idle(int ith);                                // 手のあいたスレッドが、くり返し呼ぶ
 int fn_busy(void);                                    // 終わっていない仕事があるか
-void fn_stat(double * r);                             // 終わった仕事の数、選んだ部品の合計、語数の合計、計算の時間の合計 (マイクロ秒)、手伝ったスレッドの合計、先に計算した行の合計
+void fn_stat(double * r);                             // 終わった仕事の数、選んだ部品の合計、語数の合計、計算の時間の合計 (マイクロ秒)、手伝ったスレッドの合計、先に計算した行の合計、あきらめた部品の合計、1語ずつのときの (仕事の数、時間、部品の数、あきらめた数)
