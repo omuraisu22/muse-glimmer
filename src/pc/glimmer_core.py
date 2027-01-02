@@ -226,12 +226,23 @@ def norms(A, l):  # 層ごとの倍率。"rope" は、位置の回転をかけ�
     return {**{x: A.w(f"blk.{l}.{x}.weight") for x in NORM}, "rope": l % 4 != 3}
 
 
+KVQ = [""]  # "4" なら、会話の記録 (k と v) を q4_0 で持ったときの計算にする
+
+
+def kvq(x):  # ggml の q4_0 と同じ丸め方 (32個ごと)
+    if KVQ[0] != "4":
+        return x
+    y = x.reshape(-1, 32); d = y.gather(1, y.abs().argmax(1, keepdim=True)) / -8
+    return (((y / torch.where(d == 0, 1., d) + 8.5).floor().clamp(0, 15) - 8) * d).view(x.shape)
+
+
 def heads(X, g, w):  # 注意の出力をまとめる前 (attn_output の入力)。X は正規化ずみ
     B, T = X.shape[:2]
     R = rope if g["rope"] else (lambda v: v)
     q = R(rms(lin(X, w["attn_q"]).view(B, T, 32, 128).transpose(1, 2)) * g["attn_q_norm"])
     k = R(rms(lin(X, w["attn_k"]).view(B, T, 2, 128).transpose(1, 2)) * g["attn_k_norm"])
     v = lin(X, w["attn_v"]).view(B, T, 2, 128).transpose(1, 2)
+    k, v = kvq(k), kvq(v)
     o = F.scaled_dot_product_attention(q, k.repeat_interleave(16, 1), v.repeat_interleave(16, 1), is_causal=True)
     return o.transpose(1, 2).reshape(B, T, 4096) * torch.sigmoid(lin(X, w["attn_gate"]))
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """自作の形式の詰め方と、GPU の計算の確かめ。f15 = 1.56bit、f20 = 2.06bit、f30 = 3.06bit (f15 の符号を2枚重ねる)。並びは src/gpu/p15.cuh と fast.cuh
-TR_MODE=p15: 乱数の重みを詰めて、GPU の計算 (glimmer/llama-r/all4.cubin) と、ふつうの掛け算をくらべる。速さも測る。TR_STAGE=speed なら、計算の作り方くらべ"""
+TR_MODE=p15: 乱数の重みを詰めて、GPU の計算 (glimmer/llama-r/all4.cubin) と、ふつうの掛け算をくらべる。速さも測る。TR_STAGE=kernels なら、計算の作り方くらべ"""
 from glimmer_core import *
 from glimmer_lab import Mod, timing
 
@@ -105,7 +105,7 @@ def fd(d):
     return (((1 << 32) * ((1 << L) - d) // d + 1) & 0xffffffff, L, d)
 
 
-WIDE, RBS = 4, 64  # down で一度に計算できる語の数、注意の1語で一度に計算する行 (src/gpu/proxy.c と同じ)
+WIDE, RBS, RBW = 4, 64, 128  # down で一度に計算できる語の数、注意の1語・down の1語で一度に計算する行 (src/gpu/proxy.c と同じ)
 
 
 def made(enc, f, R, B, gm):
@@ -137,19 +137,34 @@ def batch(M, enc, U3, gm, nt=64):
             e1 = float(((v - t).view(nt, -1, 32).abs() / (t.view(nt, -1, 32).abs().amax(-1, keepdim=True) / 127)).max()); bad += e1 > .6
             z, w = made(enc, f, R, B, gm)
             k = M.fn(f"_Z9mul_mat_qIL9ggml_type{TYPE[f]}ELi64ELb0EL9ggml_prec30ELb0ELb0EL14mmq_iter_order0EEvPKcS4_PKiS6_PK25ggml_cuda_mm_id_tile_specPvPfPKf11ggml_glu_opfSD_SD_5uint3iiiiiSF_SF_iiiSF_SF_iiiSF_SF_S0_")
-            M.ok(M.cu.cuFuncSetAttribute(k, 8, 83200)); dst, tmp, one = torch.empty((nt, R), device=DEV), torch.empty(64 * 256 * 128, device=DEV), U3(*fd(1))
-            go = M.prep(k, (R // 256, 1, 1), (32, 4, 1), 83200, [z, nul(0), y, nul(0), nul(0), dst, tmp, nul(0), 0, ctypes.c_float(0), nul(0), nul(0), U3(*fd(B)), R, nt, B, nt, R, one, one, 0, 0, 0, one, one, 0, 0, 0, one, U3(0, 0, 0), 0])
+            M.ok(M.cu.cuFuncSetAttribute(k, 8, 46336)); dst, tmp, one = torch.empty((nt, R), device=DEV), torch.empty(64 * 256 * 128, device=DEV), U3(*fd(1))
+            go = M.prep(k, (R // 128, 1, 1), (32, 8, 1), 46336, [z, nul(0), y, nul(0), nul(0), dst, tmp, nul(0), 0, ctypes.c_float(0), nul(0), nul(0), U3(*fd(B)), R, nt, B, nt, R, one, one, 0, 0, 0, one, one, 0, 0, 0, one, U3(0, 0, 0), 0])
             go(); torch.cuda.synchronize(); u = v @ w.T; e = float((dst - u).abs().max() / u.abs().max()); bad += e > 1e-2; tt = timing(go)
             say(f"まとめて {nt}語 {nm} {f}: 違い {e:.0e}、{tt:.3f}ms (1語 {tt / nt * 1e3:.1f}マイクロ秒)。回転 違い {e1:.2f} 目盛り、{tr * 1e3:.0f}マイクロ秒")
             del w, z, dst, tmp, y, u, v, d, go, g1; free()
     return bad
 
 
+def enc_():
+    """2枚をいっしょに選ぶ圧縮 (loop/enc8.cubin) の確かめ: 作り物のつながりのある入力で、順番に選ぶときと誤差・時間をくらべる"""
+    import glimmer_remake as re_, glimmer_make as gm
+    enc = re_.Enc(); torch.manual_seed(1)
+    for R, C in ((6656, 4096), (19968, 6656)):
+        x = (torch.randn(2 * C, C, device=DEV) * torch.exp(-torch.arange(C, device=DEV) * 5.7 / C)) @ torch.linalg.qr(torch.randn(C, C, device=DEV))[0] + .05 * torch.randn(2 * C, C, device=DEV)
+        H = x.T @ x / len(x); del x; w = torch.randn(R, C, device=DEV) * .01; free()
+        for nm, rs, j in (("2.06bit", (2,), False), ("3.06bit 順番", (1.5, 1.5), False), ("3.06bit いっしょ", (1.5, 1.5), True)):
+            re_.JOINT = j; fc = gm.Fac([H.flip(0, 1).contiguous()]); torch.cuda.synchronize(); t = time.time(); P, q = enc.encode(w, fc, rs); torch.cuda.synchronize(); t = time.time() - t
+            u = sum(enc.undo(z, o, s) for z, (o, s) in zip(rs, P)); e = float((((q - w) @ H) * (q - w)).sum() / ((w @ H) * w).sum()); say(f"{R}×{C} {nm}: 誤差 {e:.4f}、戻した重みとの違い {float((u - q).abs().max() / w.abs().max()):.1e}、{t:.0f}秒 {vram()}"); del P, q, u, fc; free()
+        del H, w; free()
+
+
 def main():
     """会話で使う計算のファイル (llama-r/all4.cubin) の確かめ。DLL (src/gpu/proxy.c) と同じ選び方で、全部の形を、ふつうの掛け算とくらべる"""
     begin()
-    if env("TR_STAGE", "") == "speed":
+    if env("TR_STAGE", "") == "kernels":
         return speed()
+    if env("TR_STAGE", "") == "enc":
+        return enc_()
     import glimmer_lab as lab, glimmer_remake as re_, glimmer_make as gm, hashlib
     from glimmer_ora import hadamard
     enc = re_.Enc(); M = Mod(ROOT / "glimmer" / "llama-r" / "all4.cubin"); torch.manual_seed(1); bad = 0
@@ -170,7 +185,7 @@ def main():
             for nc in (1, 2, 3, 4, 5, 6, 7, 8):
                 if wide and nc > WIDE:
                     continue
-                s = nc == 1 and not wide and R <= 8192; rb = RBS if s else 256; k = M.fn(f"{f}_mv{nc}" + ("s" if s else "w" if nc == 1 and wide else "")); d = torch.empty((nc, R), device=DEV); c = [0]
+                s = nc == 1 and not wide and R <= 8192; rb = RBS if s else RBW if nc == 1 and wide else 256; k = M.fn(f"{f}_mv{nc}" + ("s" if s else "w" if nc == 1 and wide else "")); d = torch.empty((nc, R), device=DEV); c = [0]
                 run = [M.prep(k, (R // rb, 1, 1), (32, nw, 1), nw * nc * 64 * 4, [a, a, qb, d, B, nch, nch, R, 2]) for a in X]
 
                 def go():

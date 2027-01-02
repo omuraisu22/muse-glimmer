@@ -22,6 +22,8 @@ E0, E1 = [v * 1.6805 / 126 for v in (17, 37, 65, 126)], [v * 1.6976 / 127 for v 
 RHO = float(env("TR_RHO", "0"))  # 2枚目の倍率 ÷ 1枚目の倍率 (0 なら別々に決める。GPU では、2つを 16bit に詰めて置く)
 SWEEP = int(env("TR_SWEEP", "1"))  # 見直しの回数 (down は、2以上のときだけ見直す。1回では変わらなかった)
 ST = {1.5625: (1.5,), 2.0625: (2,), 3.125: (1.5, 1.5), 3.0625: (1.5, 1.5)}
+JOINT = env("TR_JOINT", "1") == "1"  # 2枚重ねは、2枚いっしょに選ぶ (src/gpu/enc8.cu)。1枚ずつ順番に選ぶと、前の列の誤差の打ち消しが1枚ぶんの粗さでしか働かず、誤差がずっと大きい
+SEED = env("TR_SEED", "")  # 前に作ったフォルダ。同じ bit の重みは、作り直さずにもらう (2枚重ねは、いっしょに選んだものだけ)
 ROTF = env("TR_ROTF", "") == "1"  # FFN と k・v も、入力側を回転してから圧縮する (GPU では、入力を int8 にするときに一緒に回転する)
 GRAD, ROW, TOKW, MORE = env("TR_GRAD", ""), float(env("TR_ROW", "1")), float(env("TR_TOK", "0.5")), int(env("TR_TOKENS", "0"))
 RD = tuple(float(v) for v in env("TR_RIDGE", "0.1,0.2").split(","))  # down の、ならし方
@@ -33,8 +35,10 @@ class Enc:
         self.L6 = torch.tensor([-v for v in E0[::-1]] + E0 + [-v for v in E1[::-1]] + E1, device=DEV)
         if CUDA:
             self.m = Mod(ROOT / "loop" / "v160-enc7.cubin"); self.f = self.m.fn("enc6")
+            if JOINT and (ROOT / "loop" / "enc8.cubin").exists():
+                self.m8 = Mod(ROOT / "loop" / "enc8.cubin"); self.f8 = self.m8.fn("enc8")
         else:
-            self.lib = ctypes.CDLL(os.environ["TR_EMU6"])
+            self.lib = ctypes.CDLL(os.environ["TR_EMU6"]); self.lib8 = ctypes.CDLL(os.environ["TR_EMU8"]) if "TR_EMU8" in os.environ else None
 
     def run(self, r, W, Fb, M, D, sc, own, Er, wt=None):
         if r == 2:
@@ -48,6 +52,17 @@ class Enc:
         self.m.go(self.f, (R // 256, 1, 1), (256, 1, 1), 0, [W, Fb, M, D, self.L6, sc, own, Er, t[0][0], t[0][1], t[1], q, 2])
         torch.cuda.synchronize()
 
+    def run2(self, W, Fb, M, D, s1, s2, o1, o2, Er, wt=None):
+        """1組 (行×256) を、2枚いっしょに選ぶ"""
+        R, ms = len(W), (W ** 2).mean(1) + 1e-30; q = 1 / ms if wt is None else wt
+        q = (q.view(-1, 256) / (q * ms).view(-1, 256).mean(1, True).clamp_min(1e-30)).view(-1).contiguous(); r1, r2 = ctypes.c_float(1.02), ctypes.c_float(.55)
+        if not CUDA:
+            p = [ctypes.c_void_p(t.data_ptr()) for t in (W, Fb, M, D, self.L6, s1, s2, o1, o2, Er, q)]
+            self.lib8.enc8_rows(p[0], p[1], R, *p[2:], r1, r2, 2); return
+        t, u = torch.empty((3, R, 256), device=DEV), torch.empty((2, R, 256), dtype=torch.uint8, device=DEV)
+        self.m8.go(self.f8, (R // 256, 1, 1), (256, 1, 1), 0, [W, Fb, M, D, self.L6, s1, s2, o1, o2, Er, t[0], t[1], t[2], u[0], u[1], q, r1, r2, 2])
+        torch.cuda.synchronize()
+
     def encode(self, w, fc, rs, wt=None, top=0, H=None, sweep=None):
         """w: 行×列。fc: 逆順の H の分解 (gm.Fac)。rs: 重ねる段 (1.5 か 2)。wt: 行の重さ。top: 2枚目を、うしろの top×256列だけに重ねる (0 なら全部)。
         H: 見直しに使う逆順の H (なければ fc が持っているもの)。返り値: [(選んだビット, 倍率)…]、戻した重み。2枚目が一部だけのとき、2枚目の選びはその列の分だけ"""
@@ -58,6 +73,9 @@ class Enc:
 
         def one(b, W, Fb, M, D, put=True):  # 1組 (256列) を、必要な枚数だけ重ねて圧縮する
             e, out = torch.empty((R, 256), device=DEV), []
+            if JOINT and tuple(rs) == (1.5, 1.5) and not top:
+                o1, o2, s1, s2 = (torch.empty((R, 256), dtype=torch.uint8, device=DEV) for _ in range(2)), None, torch.zeros(R, device=DEV), torch.zeros(R, device=DEV); o1, o2 = o1
+                self.run2(W, Fb, M, D, s1, s2, o1, o2, e, wt); return e, [(0, b, o1, s1), (1, b, o2, s2)]
             for i, r in enumerate(rs):
                 j = b - (B - n2(i))
                 if j < 0:
@@ -205,6 +223,16 @@ def main():
     todo = [n for n, r in PL.items() if r != "keep"]; put(DIR / "meta.json", json.dumps({"base": BASE, "fresh": fresh, "plan": env("TR_PLAN", "v160-plan.json")}))
     say(f"{NAME}: {BASE} の {len(todo)}枚を、元の重みから作り直します。手がかり {sum(len(d.n) for d in cals)}本 {sum(int(d.n.sum()) for d in cals)}語、行の重さ {GRAD or 'なし'}、偏り 注意{GA} FFN{GF}、ならし{RD}、見直し{SWEEP}回")
     l0 = 0
+    if SEED:
+        sd = OUT / SEED; old = json.loads((ROOT / "loop" / json.loads((sd / "meta.json").read_text(encoding="utf-8"))["plan"]).read_text()); n = 0
+        for x, r in PL.items():
+            if r != "keep" and old.get(x) == r and (sd / x).exists() and not (DIR / x).exists() and (r not in (3.0625, 3.125) or torch.load(sd / x, map_location="cpu").get("joint")):
+                try:
+                    os.link(sd / x, DIR / x)
+                except OSError:
+                    save(torch.load(sd / x, map_location="cpu"), DIR / x)
+                n += 1
+        say(f"{SEED} から、そのまま使う重み {n}枚。作り直すのは {len(todo) - n}枚")
     if True:
         small = A.t["token_embd.weight"][0][1] == len(keep); uni = np.unique(np.concatenate([d.ids.ravel() for d in sets]))
         eq = table([((A, pos[i]) if pos[i] >= 0 else (T8, i)) if small else (A, i) for i in uni], uni)
@@ -212,7 +240,7 @@ def main():
     t_all = time.time(); XC = list(zip(cals, S[2:]))
 
     def put_(nm, parts, rs, rot, d, **k):  # 書き出す
-        save(dict(r=rs, s=[(pack2(o), s.cpu().to(torch.float32)) for o, s in parts], rot=rot, d=d, **k), DIR / nm)
+        save(dict(r=rs, s=[(pack2(o), s.cpu().to(torch.float32)) for o, s in parts], rot=rot, d=d, joint=JOINT, **k), DIR / nm)
     for l in range(l0, LAYERS):
         t0, n_, g = time.time(), (lambda x: f"blk.{l}.{x}.weight"), norms(T8 if fresh else A, l)
         rate = lambda x: PL.get(n_(x), "keep"); msg = []; num = lambda r: 1.5625 if isinstance(r, str) else r

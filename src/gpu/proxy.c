@@ -21,6 +21,7 @@ typedef struct { const void * x_bias, * gate, * gate_bias, * x_scale, * gate_sca
 static void * fast[9], * fastg, * rot[3];
 static struct { void * mv[9], * g, * w, * s; } F[3];  // 形式ごとの計算: 1〜8語、ゲート＋up、down の1語、注意の1語
 #define S_ROWS 64  // 注意の1語の計算が、1つのまとまりで受け持つ行 (fast.cuh の RBS)
+#define W_ROWS 128  // down の1語の計算が受け持つ行 (kernels.cu の RBW)
 #define WIDE 4      // down (入力 19,968 個) で、一度に計算できる語の数。スレッドが多いので、レジスタが足りる数まで
  static long long nfast, nslow; static int all;
 static int nk, state;  // state: 0 まだ、1 入れかえる、-1 そのまま
@@ -106,7 +107,7 @@ __declspec(dllexport) int cudaLaunchKernel(const void * f, dim3 g, dim3 b, void 
             for (int j = 0; j < n && !e; j += lim) {
                 const int nc = n - j < lim ? n - j : lim; const char * yj = (const char *) y + (size_t) j*sy*36; float * dj = (float *) dst + (size_t) j*sd;
                 void * p[9] = { &x, &gate, &yj, &dj, &bpr, &nch, &sy, &sd, &glu };
-                e = cu_launch(fu ? F[t].g : sm_ ? F[t].s : wide && nc == 1 ? F[t].w : F[t].mv[nc], nr / (sm_ ? S_ROWS : 256), 1, 1, 32, nw, 1, nw * nc * 64 * 4 * (fu ? 2 : 1), stream, p, 0);
+                e = cu_launch(fu ? F[t].g : sm_ ? F[t].s : wide && nc == 1 ? F[t].w : F[t].mv[nc], nr / (sm_ ? S_ROWS : wide && nc == 1 ? W_ROWS : 256), 1, 1, 32, nw, 1, nw * nc * 64 * 4 * (fu ? 2 : 1), stream, p, 0);
             }
             if (!K[i].n++) note("first launch %s %d\n", K[i].name, nx);
             if (e) { note("launch failed %s: %d\n", K[i].name, e); return 999; }

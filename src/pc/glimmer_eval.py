@@ -25,7 +25,8 @@ def main():
     T = torch.load(OUT / "teacher.pt")
     R = json.loads(RES.read_text(encoding="utf-8")) if RES.exists() else {}
     for k in env("TR_LIST", "IQ3").split(","):
-        p, _, sparse = k.partition("+")  # +20 = 「効いている部品だけ」の計算つき、+名前 = 見積もりを作り直したもの (est-名前.pt)
+        p, _, kv = k.partition("~"); KVQ[0] = kv.replace("kv", "")  # ~kv4 = 会話の記録を q4_0 で持ったとき
+        p, _, sparse = p.partition("+")  # +20 = 「効いている部品だけ」の計算つき、+名前 = 見積もりを作り直したもの (est-名前.pt)
         hy = p if p[:2] in ("HY", "HZ", "HM") else None  # V141 の一部の重みだけを Ora のものに取りかえた、計算上のモデル (loop/hybrid.json)
         made = OUT / p if (OUT / p).is_dir() and any((OUT / p).glob("blk.*")) else None  # glimmer_remake.py で作り直したもの
         p = Path(r"D:\MuseWorkspace\ora19") if p == "ORA19" else find("V141" if hy or made else p)
