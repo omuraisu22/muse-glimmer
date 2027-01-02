@@ -148,26 +148,46 @@ class Clean(torch.autograd.Function):
         return c
 
     @staticmethod
-    def parts(c, y, a, u):  # y: 入力、a・u: GPU の答え (RAM に置く部品の分だけ)
-        q = (had(y * rmk.SG[E], 1) / c["dy"]).round().clamp(-127, 127); a1, u1 = a + lin(q, c["g"]) * (c["tg"] * c["dy"]), u + lin(q, c["u"]) * (c["tu"] * c["dy"]); s0, s1 = F.silu(a), F.silu(a1); d = s1 * u1 - s0 * u; sg = torch.sigmoid(a); m = ((sg + a * sg * (1 - sg)) * u) ** 2 * c["ca"] + s0 ** 2 * c["cu"] >= c["tau"]; h = None
-        if "e" in c:  # GPU の down の誤差の分
-            i = c["ei"]; h = s1[:, i] * u1[:, i] * m[:, i]; h = h * ((h * c["te"]).abs() > c["cut2"])
-        return a1, u1, s0, s1, d * (m & ((d * c["td"]).abs() > c["cut"])), h
+    def scaled(c, p):  # p: 学習する倍率 (対数)。gate・up・down・down の誤差 の、行ごと
+        return {**c, **{k: c[k] * torch.exp(v) for k, v in zip(("tg", "tu", "td", "te"), p) if v is not None}}
 
     @staticmethod
-    def forward(ctx, y, a, u, c):
-        ctx.s, o = (y.detach(), a.detach(), u.detach(), c), torch.empty_like(y)
+    def parts(c, y, a, u):  # y: 入力、a・u: GPU の答え (RAM に置く部品の分だけ)
+        q = (had(y * rmk.SG[E], 1) / c["dy"]).round().clamp(-127, 127); rg, ru = lin(q, c["g"]) * (c["tg"] * c["dy"]), lin(q, c["u"]) * (c["tu"] * c["dy"]); a1, u1 = a + rg, u + ru; s0, s1 = F.silu(a), F.silu(a1); d = s1 * u1 - s0 * u; sg = torch.sigmoid(a); m = ((sg + a * sg * (1 - sg)) * u) ** 2 * c["ca"] + s0 ** 2 * c["cu"] >= c["tau"]; h = None
+        if "e" in c:  # GPU の down の誤差の分
+            i = c["ei"]; h = s1[:, i] * u1[:, i] * m[:, i]; h = h * ((h * c["te"]).abs() > c["cut2"])
+        return a1, u1, s0, s1, rg, ru, d * (m & ((d * c["td"]).abs() > c["cut"])), h
+
+    @staticmethod
+    def forward(ctx, y, a, u, c, *p):
+        ctx.n, c = len(p), Clean.scaled(c, p); ctx.s, o = (y.detach(), a.detach(), u.detach(), c), torch.empty_like(y)
         for i in range(0, len(y), 512):
             *_, d, h = Clean.parts(c, y[i:i + 512], a[i:i + 512][:, c["pm"]], u[i:i + 512][:, c["pm"]]); v = lin(d * c["td"], c["d"].T); o[i:i + 512] = had(v if h is None else v + lin(h * c["te"], c["e"].T), 1) * rmk.SG[E]
         return o
 
     @staticmethod
     def backward(ctx, g):
-        y, a, u, c = ctx.s; gy, ga, gu, S = torch.empty_like(y), torch.zeros_like(a), torch.zeros_like(u), g.abs().amax().clamp_min(1e-30); ds = lambda v: (lambda t: t * (1 + v * (1 - t)))(torch.sigmoid(v))
+        y, a, u, c = ctx.s; gy, ga, gu, S = torch.empty_like(y), torch.zeros_like(a), torch.zeros_like(u), g.abs().amax().clamp_min(1e-30); gp = [0., 0., 0., 0.]; ds = lambda v: (lambda t: t * (1 + v * (1 - t)))(torch.sigmoid(v))
         for i in range(0, len(y), 512):
-            a0, u0 = a[i:i + 512][:, c["pm"]], u[i:i + 512][:, c["pm"]]; a1, u1, s0, s1, d, h = Clean.parts(c, y[i:i + 512], a0, u0); q = had(g[i:i + 512] / S * rmk.SG[E], 1); gd = lin(q, c["d"]) * c["td"] * (d != 0); g1 = gd if h is None else gd.index_add(1, c["ei"], lin(q, c["e"]) * c["te"] * (h != 0)); A, U = g1 * ds(a1) * u1, g1 * s1
+            a0, u0 = a[i:i + 512][:, c["pm"]], u[i:i + 512][:, c["pm"]]; a1, u1, s0, s1, rg, ru, d, h = Clean.parts(c, y[i:i + 512], a0, u0); q = had(g[i:i + 512] / S * rmk.SG[E], 1); gd = lin(q, c["d"]) * c["td"] * (d != 0); g1 = gd if h is None else gd.index_add(1, c["ei"], lin(q, c["e"]) * c["te"] * (h != 0)); A, U = g1 * ds(a1) * u1, g1 * s1
+            if ctx.n:  # 倍率 (対数) の傾き
+                gp[0], gp[1], gp[2] = gp[0] + (A * rg).sum(0) * S, gp[1] + (U * ru).sum(0) * S, gp[2] + (gd * d).sum(0) * S
+                if h is not None:
+                    gp[3] = gp[3] + (lin(q, c["e"]) * c["te"] * h).sum(0) * S
             gy[i:i + 512] = had(lin(A * c["tg"], c["g"].T) + lin(U * c["tu"], c["u"].T), 1) * rmk.SG[E] * S; ga[i:i + 512].index_add_(1, c["pm"], (A - gd * ds(a0) * u0) * S); gu[i:i + 512].index_add_(1, c["pm"], (U - gd * s0) * S)
-        return gy, ga, gu, None
+        return (gy, ga, gu, None, *(gp[k] if torch.is_tensor(gp[k]) else None for k in range(ctx.n)))
+
+    @staticmethod
+    def write(src, dst, P):
+        """学習した倍率 P[層] = (gate, up, down, down の誤差) の対数を掛けた、新しいファイルを書く"""
+        f, o = Load(src), G / "llama-r" / f"muse-fine-{dst}.bin"; import shutil; shutil.copyfile(f.f.name, str(o) + ".part")
+        with open(str(o) + ".part", "r+b") as h:
+            for l, p in P.items():
+                tau, dy, cut, nr, at, ne, cut2 = f.t[l]; a = layout(nr, ne, f.old); q = Clean.pack(f, l)[-1]; ra = q[a[1]:a[1] + nr * RA].view(nr, RA); sc = ra[:, :12].contiguous().view(torch.float32) * torch.exp(torch.stack([v.cpu() for v in p[:3]], 1)); ra[:, :12] = sc.contiguous().view(torch.uint8).view(nr, 12)
+                h.seek(at + a[1]); h.write(memoryview(ra.contiguous().numpy()).cast("B"))
+                if ne and p[3] is not None:
+                    te = q[nr * 12:nr * 16].view(torch.float32).clone(); i = torch.nonzero(q[a[0] + nr * 2:a[0] + nr * 4].view(torch.int16) >= 0)[:, 0]; te[i] *= torch.exp(p[3].cpu()); h.seek(at + nr * 12); h.write(memoryview(te.numpy()).cast("B"))
+        os.replace(str(o) + ".part", o); return o
 
 
 def make(l, H, T8, A, g, ys):

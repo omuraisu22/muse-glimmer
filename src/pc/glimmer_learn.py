@@ -7,7 +7,7 @@ TR_EST=名前 を付けると、普段使う形 (0〜10層は部品しぼり) �
 このとき 0〜11層の FFN の重みと ffn_norm は動かさない (1bit版で部品を選ぶところが、もとの重みに合わせてあるため)。
 TR_LORA=32 を付けると、TR_LORA_ON の重みの横に「直し役」(LoRA、入力を32個に縮めて出力へ広げる小さな重み) を足して、一緒に学習する。
 このときはモデルを書き出さず、best.pt と lora.npz (直し役だけ) を残す。
-TR_FINE=F190 を付けると、「清書」(muse-fine-F190.bin。CPU が大事な部品だけ直す分) が入った形のまま学習する。清書のファイルは変えない。
+TR_FINE=F190 を付けると、「清書」(muse-fine-F190.bin。CPU が大事な部品だけ直す分) が入った形のまま学習する。清書のほうも、行ごとの倍率だけをいっしょに学習して、muse-fine-<新しい名前>.bin に書き出す (TR_FINE_FIX=1 なら変えない)。
 TR_FRONT=e9 を付けると、学習しない 0〜10層は、CPU の部品しぼりと見積もり (est-e9.pt) の入った形で流す。"""
 import shutil
 from concurrent.futures import ThreadPoolExecutor
@@ -28,6 +28,7 @@ LR, BS = float(env("TR_LR", "5e-4")), 4
 LORA, LON = int(env("TR_LORA", "0")), env("TR_LORA_ON", "ffn_down,attn_output").split(",")
 LMUL = float(env("TR_LORA_LR", "10"))  # 直し役の歩幅は、倍率の何倍か
 FINE, FRONT = env("TR_FINE", ""), env("TR_FRONT", "")
+CP = ("c_g", "c_u", "c_d", "c_e")  # 「清書」の行ごとの倍率 (gate、up、down、down の誤差)
 SIZE = {}  # 直し役の大きさの目安: (層, 重み) → 入力と出力の大きさ
 AVG = float(env("TR_AVG", "0"))  # 0.95 なら、倍率そのものではなく、最近の約20歩をならした平均で確かめて、書き出す (1歩に文章4本なので、1歩ごとのゆれが大きい)
 EVERY = int(env("TR_EVERY", "10"))  # 何歩ごとに、選ぶ用の文章で確かめるか
@@ -215,7 +216,7 @@ def layer(kind, x, g, w, p, z=None, part=None, fi=None):
             return x + rms(o, 1e-8) * N("post_ffw_norm")
         if fi is not None:
             from glimmer_fine import Clean, NOW
-            a, u = M("ffn_gate", y), M("ffn_up", y); v = M("ffn_down", F.silu(a) * u); rr = torch.rsqrt((v ** 2).mean(-1, keepdim=True) + 1e-8); c = Clean.apply(y.view(-1, E), a.view(-1, NF), u.view(-1, NF), fi).view(x.shape) * rr; x = x + v * rr * N("post_ffw_norm")
+            a, u = M("ffn_gate", y), M("ffn_up", y); v = M("ffn_down", F.silu(a) * u); rr = torch.rsqrt((v ** 2).mean(-1, keepdim=True) + 1e-8); c = Clean.apply(y.view(-1, E), a.view(-1, NF), u.view(-1, NF), fi, *(p.get(k) for k in CP if "c_g" in p)).view(x.shape) * rr; x = x + v * rr * N("post_ffw_norm")
             return x + c if g["l"] == LAYERS - 1 or NOW else torch.stack((x, c))
         return x + rms(M("ffn_down", F.silu(M("ffn_gate", y)) * M("ffn_up", y)), 1e-8) * N("post_ffw_norm")
     x, late = (x[0], x[1]) if x.dim() == 4 else (x, 0)
@@ -302,6 +303,10 @@ def main():
                 (C_, R_), _ = W[l, n].d[:2], 0
                 P[l]["la_" + n], P[l]["lb_" + n] = torch.randn((LORA, C_), device=DEV), zero(LORA, R_)
         say(f"直し役 {LORA}個 × {'・'.join(LON)}、合わせて {sum(v.numel() for q in P.values() for n, v in q.items() if n[:3] in ('la_', 'lb_')) * 2 / 2**20:.0f}MB (16bitのとき)")
+    if FL and env("TR_FINE_FIX", "") != "1":
+        for l in FL.t:
+            if l in P:
+                P[l].update({k: zero(FL.t[l][3]) for k in CP[:3]}); P[l].update({CP[3]: zero(FL.t[l][5])} if FL.t[l][5] else {})
     home = lambda n: "cpu" if n.startswith("e_") else DEV
     P["on"] = {"on": zero(E)}
     m1, m2 = ({l: {n: torch.zeros(v.shape) for n, v in q.items()} for l, q in P.items()} for _ in range(2))  # GPUメモリを空けるため、CPU に置く
@@ -439,7 +444,7 @@ def main():
                 for kind, names, own in reversed(PARTS):
                     w, z_, fi = {n_: W[l, n_].get(P[l].get("d_" + n_)) for n_ in names}, slow(l) if kind == "ffn" else None, clean(l, kind)
                     ahead(l, kind, -1)
-                    ks = [k_ for k_ in list(own) + [a_ + n_ for a_ in ("s_", "d_", "la_", "lb_") for n_ in names] + (["e_P", "e_M", "e_con", "e_out"] if z_ else []) if k_ in P[l]]
+                    ks = [k_ for k_ in list(own) + [a_ + n_ for a_ in ("s_", "d_", "la_", "lb_") for n_ in names] + (["e_P", "e_M", "e_con", "e_out"] if z_ else []) + (list(CP) if fi else []) if k_ in P[l]]
                     with torch.enable_grad():
                         x1 = H.pop().to(DEV).float().requires_grad_()
                         p = {k_: P[l][k_].to(DEV).detach().requires_grad_() for k_ in ks}
@@ -494,6 +499,8 @@ def main():
                 q = est(sp.load(l), P[l]); c = {"out": q["out"], "con": q["con"]}
                 c["P"], c["ps"] = int8(q["P"]); c["M"], c["ms"] = int8(q["M"]); C[l] = {k: v.cpu() for k, v in c.items()}
         save(C, OUT / f"est-{NAME}.pt"); write_fix(C, ROOT / "loop" / f"est-{NAME}.fix")
+    if FL and any("c_g" in q for q in P.values()):
+        say(f"清書のファイルを書き出しました: {gf.Clean.write(FINE, NAME, {l: [P[l].get(k) for k in CP] for l in FL.t if l in P}).name}")
     e = check(ev, *es)
     say(f"学習の前  採点用 {show(np.array(st['前']), ev.ja)}")
     say(f"学習の後  採点用 {show(e, ev.ja)}")
