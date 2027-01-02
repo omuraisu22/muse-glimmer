@@ -60,9 +60,9 @@ static void trace(const void * f, dim3 g, dim3 b, void ** a) {
 typedef int (__stdcall *cu_ev_t)();
 static struct { void * e; const char * name; unsigned g, b; } * P_; static long pn_, pfrom, pcount; static int pstate; static cu_ev_t ev_new, ev_rec, ev_dt, ev_wait;
 static void prof(const char * name, unsigned g, unsigned b, void * st) {
-    if (pstate == 2 || pcount++ < pfrom) return;
-    if (!pstate) { HMODULE m = GetModuleHandleA("nvcuda.dll"); ev_new = (cu_ev_t) GetProcAddress(m, "cuEventCreate"); ev_rec = (cu_ev_t) GetProcAddress(m, "cuEventRecord"); ev_dt = (cu_ev_t) GetProcAddress(m, "cuEventElapsedTime"); ev_wait = (cu_ev_t) GetProcAddress(m, "cuEventSynchronize"); P_ = calloc((size_t) pn_ + 1, sizeof *P_); for (long i = 0; i <= pn_; i++) ev_new(&P_[i].e, 0u); pstate = 1; pcount = 0; }
-    const long i = pcount < pn_ ? pcount : pn_; P_[i].name = name; P_[i].g = g; P_[i].b = b; ev_rec(P_[i].e, st); if (i < pn_) { return; }
+    static long at; if (pstate == 2 || (!pstate && pcount++ < pfrom)) return;
+    if (!pstate) { HMODULE m = GetModuleHandleA("nvcuda.dll"); ev_new = (cu_ev_t) GetProcAddress(m, "cuEventCreate"); ev_rec = (cu_ev_t) GetProcAddress(m, "cuEventRecord"); ev_dt = (cu_ev_t) GetProcAddress(m, "cuEventElapsedTime"); ev_wait = (cu_ev_t) GetProcAddress(m, "cuEventSynchronize"); P_ = calloc((size_t) pn_ + 1, sizeof *P_); for (long i = 0; i <= pn_; i++) ev_new(&P_[i].e, 0u); pstate = 1; }
+    const long i = at++; P_[i].name = name; P_[i].g = g; P_[i].b = b; ev_rec(P_[i].e, st); if (i < pn_) { return; }
     ev_wait(P_[i].e); pstate = 2; char p[1024]; GetEnvironmentVariableA("MUSE_TR_PROF", p, sizeof p); FILE * o = fopen(p, "w"); if (!o) return;
     for (long k = 0; k < pn_; k++) { float ms = 0; ev_dt(&ms, P_[k].e, P_[k + 1].e); fprintf(o, "%.4f %u %u %.90s\n", ms, P_[k].g, P_[k].b, P_[k].name ? P_[k].name : "?"); } fclose(o);
 }
@@ -105,9 +105,10 @@ static int go_(void * k, unsigned gx, unsigned gy, unsigned bx, void * st, void 
 #define NHELP 12
 static volatile LONG hook_n[16 * 16], hon; static HANDLE hev; static DWORD WINAPI fine_logger(LPVOID a);
 static void hook(int ith) { if (ith >= 0 && ith < 16) hook_n[ith * 16]++; fn_idle(ith); }
-static DWORD WINAPI helper(LPVOID a) { const int i = 16 + (int) (intptr_t) a; for (;;) { WaitForSingleObject(hev, INFINITE); while (hon) { for (int k = 0; k < 64; k++) { fn_idle(i); _mm_pause(); } } } return 0; }
+static void awake_(void) { struct { ULONG v, c, s; } q = { 1, 1, 0 }; BOOL (WINAPI * f)(HANDLE, int, void *, DWORD) = (void *) GetProcAddress(GetModuleHandleA("kernel32.dll"), "SetThreadInformation"); if (f) f(GetCurrentThread(), 3, &q, sizeof q); }  // このスレッドの省電力をやめる (そのままだと、6倍くらい遅い)
+static DWORD WINAPI helper(LPVOID a) { awake_(); const int i = 16 + (int) (intptr_t) a; for (;;) { WaitForSingleObject(hev, INFINITE); while (hon) { for (int k = 0; k < 64; k++) { fn_idle(i); _mm_pause(); } } } return 0; }
 static DWORD WINAPI guard(LPVOID a) {
-    (void) a; LONG last = 0; int quiet = 0; HMODULE w = LoadLibraryA("winmm.dll"); unsigned (__stdcall *tb)(unsigned) = w ? (void *) GetProcAddress(w, "timeBeginPeriod") : 0; if (tb) tb(1);
+    (void) a; awake_(); LONG last = 0; int quiet = 0; HMODULE w = LoadLibraryA("winmm.dll"); unsigned (__stdcall *tb)(unsigned) = w ? (void *) GetProcAddress(w, "timeBeginPeriod") : 0; if (tb) tb(1);
     for (;;) {
         Sleep(1); LONG s = 0; for (int i = 0; i < 16; i++) s += hook_n[i * 16]; const int hooked = s != last; last = s;
         if (!hooked && fn_busy()) { quiet = 0; if (!hon) { hon = 1; SetEvent(hev); } } else if (hon && (hooked || ++quiet > 5)) { hon = 0; ResetEvent(hev); quiet = 0; }
@@ -149,6 +150,29 @@ static void fine_norm(int kind, void ** a, int nt, void * st) {  // 正規化の
         unsigned long long rr = d_rr + (size_t) (made.layer % FN_RG) * FN_NT * 4; long long s = FN_E; void * p[4] = { &x, &s, &rr, &d_st }; go_(fk[2], (unsigned) nt, 1, 256, st, p); pend = made; made.on = 0;
     } else if (kind == 1 && pend.on && (mm_last == 'O' || pend.layer >= flast - 1)) fine_add(x, nt, st);
 }
+// ---- 単語選びの見渡しを GPU で行う (src/gpu/out.cu)。MUSE_GOUT=1 のときだけ。1bit の重みは、CPU 用のファイル (MUSE_OUT) のものを並べかえて使う (64MB)
+#define ON_D 4608
+#define ON_N 16
+static int gout, outV, ffn_i = -1, ffn_n = 41; static void * ok_[4]; static unsigned long long on_B, on_mu, on_cr, on_ix, on_rs, on_z, on_lg, on_ck;
+static void out_setup(HMODULE m, void * mod, cu_get_t get) {
+    char o[8], p[1024]; if (!GetEnvironmentVariableA("MUSE_GOUT", o, sizeof o) || o[0] != '1' || !GetEnvironmentVariableA("MUSE_OUT", p, sizeof p)) return; if (GetEnvironmentVariableA("MUSE_GPU_FFN", o, sizeof o)) ffn_n = atoi(o);
+    cu_any_t alloc = (cu_any_t) GetProcAddress(m, "cuMemAlloc_v2"), host = (cu_any_t) GetProcAddress(m, "cuMemHostAlloc"), hdp = (cu_any_t) GetProcAddress(m, "cuMemHostGetDevicePointer_v2"), up = (cu_any_t) GetProcAddress(m, "cuMemcpyHtoD_v2");
+    static const char * fn[4] = { "fn_oz", "fn_os1", "fn_os2", "fn_os4" }; int bad = 0; for (int i = 0; i < 4; i++) bad += !!get(&ok_[i], mod, fn[i]);
+    FILE * f = fopen(p, "rb"); uint32_t h[8]; if (!f || fread(h, 4, 8, f) != 8 || memcmp(h, "MUSEOUT3", 8) || h[3] != FN_E || h[4] != ON_D || h[2] % 32) bad++; HMODULE c = GetModuleHandleA("ggml-cpu-alderlake.dll"); void (*set)(const float *, const float *, int) = c ? (void *) GetProcAddress(c, "muse_set_gout") : 0; if (!set) bad++;
+    if (!bad) {
+        const size_t V = h[2], nf = (FN_E + 2*ON_D + V)*4, at = 4096 + (nf + 4095)/4096*4096, nb = V*ON_D/8; outV = (int) V; uint8_t * a = malloc(nf), * b = malloc(nb), * d = malloc(nb); void * lg = 0, * ck = 0; _fseeki64(f, 4096, SEEK_SET); bad += fread(a, 1, nf, f) != nf; _fseeki64(f, (long long) at, SEEK_SET); bad += fread(b, 1, nb, f) != nb;
+        for (size_t k = 0; k < V/32; k++) for (int g = 0; g < 36; g++) for (int i = 0; i < 16; i++) for (int r = 0; r < 32; r++) d[((k*36 + g)*32 + r)*16 + i] = b[k*576*32 + (size_t) (16*g + i)*32 + r];
+        const float * F = (const float *) a; bad += !!alloc(&on_B, nb) + !!alloc(&on_mu, nf) + !!alloc(&on_z, (size_t) 4912*ON_N) + !!host(&lg, V*4*ON_N, 2) + !!host(&ck, (size_t) 64*ON_N, 2); if (!bad) bad += !!up(on_B, d, nb) + !!up(on_mu, F, nf) + !!hdp(&on_lg, lg, 0) + !!hdp(&on_ck, ck, 0);
+        on_cr = on_mu + FN_E*4; on_rs = on_cr + ON_D*4; on_ix = on_rs + V*4; free(a); free(b); free(d); if (!bad) { memset(ck, 0, 64*ON_N); set(lg, ck, ON_N); gout = 1; }
+    }
+    if (f) fclose(f); note("gout %s%d\n", bad ? "failed " : "", bad); if (bad) { fprintf(stderr, "MUSE_GOUT: 用意できませんでした\n"); fflush(stderr); ExitProcess(79); }
+}
+static void ffn_seen(const void * w, const void * w2) { static const void * P[256]; static int n; int i = 0; while (i < n && P[i] != w) i++; if (i == n && n < 255) { P[n++] = w; if (w2) P[n++] = w2; } ffn_i = i/2; }  // はじめて出てきた順に、2枚で1層
+static void out_scan(const void * x, int n, void * st) {  // 最後の正規化のすぐあと
+    ffn_i = -1; if (n < 1 || n > ON_N) return; long long s = FN_E; void * p[7] = { &x, &s, &on_mu, &on_cr, &on_ix, &on_z, &on_ck }; if (pn_) prof("fn_oz", 1, 1, st); int e = cu_launch(ok_[0], (unsigned) n, 1, 1, 256, 1, 1, 0, st, p, 0);
+    for (int j = 0; j < n && !e; ) { const int k = n - j >= 4 ? 4 : n - j >= 2 ? 2 : 1; unsigned long long z = on_z + (size_t) 4912*j, o = on_lg + (size_t) outV*4*j; void * q[5] = { &on_B, &z, &on_rs, &o, &outV }; if (pn_) prof("fn_os", (unsigned) k, 1, st); e = cu_launch(ok_[k == 4 ? 3 : k], (unsigned) (outV + 255)/256, 1, 1, 256, 1, 1, 0, st, q, 0); j += k; }
+    if (e) { note("gout launch failed %s%d\n", "", e); gout = 0; }
+}
 static void fine_log(void) { static double t; double r[5]; fn_stat(r); if (r[0] - t < 2000) return; static double z[5]; note("fine: %s%d jobs", "", (int) r[0]); note(", %s%d picked/word", "", (int) ((r[1] - z[1])/(r[2] - z[2]))); note(", %s%d us/job", "", (int) ((r[3] - z[3])/(r[0] - z[0]))); note(", %s%d.x threads\n", "", (int) ((r[4] - z[4])/(r[0] - z[0]))); memcpy(z, r, sizeof z); t = r[0]; }
 static DWORD WINAPI fine_logger(LPVOID a) { (void) a; for (;;) { Sleep(1000); fine_log(); } return 0; }
 static void setup(void) {
@@ -167,7 +191,7 @@ static void setup(void) {
                     int miss = 0; static const char * fn[3] = { "f15", "f20", "f30" };
                     for (int t = 0; t < 3; t++) { for (int i = 1; i <= 8; i++) { sprintf(q, "%s_mv%d", fn[t], i); miss += !!get(&F[t].mv[i], mod, q); }
                         sprintf(q, "%s_mv1g", fn[t]); miss += !!get(&F[t].g, mod, q); sprintf(q, "%s_mv1w", fn[t]); miss += !!get(&F[t].w, mod, q); sprintf(q, "%s_mv1s", fn[t]); miss += !!get(&F[t].s, mod, q); }
-                    miss += !!get(&rot[0], mod, "rot_q8") + !!get(&rot[1], mod, "rot_m1") + !!get(&rot[2], mod, "rot_m2") + !!get(&rot[3], mod, "rot_few1") + !!get(&rot[4], mod, "rot_few2"); all = 1; if (!miss) fine_setup(m, mod, get);
+                    miss += !!get(&rot[0], mod, "rot_q8") + !!get(&rot[1], mod, "rot_m1") + !!get(&rot[2], mod, "rot_m2") + !!get(&rot[3], mod, "rot_few1") + !!get(&rot[4], mod, "rot_few2"); all = 1; if (!miss) { fine_setup(m, mod, get); out_setup(m, mod, get); }
                     note("all %s%d\n", "missing ", miss); if (miss) s = -2;
                 } else if (!GetEnvironmentVariableA("MUSE_TR_SLOW", o, 2)) { for (int i = 1; i <= 8; i++) { sprintf(q, "tr3_mv%d", i); if (get(&fast[i], mod, q)) fast[i] = 0; } if (get(&fastg, mod, "tr3_mv1g")) fastg = 0; note("fast %s%d\n", "", !!fast[1] + !!fast[8] + !!fastg); }
             } else s = -2;
@@ -188,7 +212,11 @@ __declspec(dllexport) int cudaLaunchKernel(const void * f, dim3 g, dim3 b, void 
     const int i = state == 1 ? find_(f) : -1;
     if (i >= 0) do {
         if (skip && (skip == 2 || !K[i].quant)) return 0;
-        if (K[i].norm) { if (fine) fine_norm(K[i].norm, a, (int) g.x, stream); if (!K[i].quant) break; }
+        if (K[i].norm) {
+            if (fine) fine_norm(K[i].norm, a, (int) g.x, stream);
+            if (gout && K[i].norm == 1 && mm_last == 'D' && ffn_i == ffn_n - 1 && *(int *) a[2] == FN_E && !K[i].quant) { const int e = real_launch(f, g, b, a, sm, stream); if (!e) out_scan(*(const void **) a[1], (int) g.x, stream); return e; }
+            if (!K[i].quant) break;
+        }
         if (K[i].glu) { if (fine && cj.on && *(int *) a[3] == cj.nt * FN_F) fine_pick(*(const void **) a[0], *(const void **) a[1], stream); break; }
         if (K[i].plain) {
             if (!all) break;
@@ -229,7 +257,7 @@ __declspec(dllexport) int cudaLaunchKernel(const void * f, dim3 g, dim3 b, void 
             const fusion_t * u = (const fusion_t *) a[3]; const int fu = K[i].fused, t = K[i].type == 19 ? 0 : K[i].type == 16 ? 1 : 2;
             if (g.y != 1 || g.z != 1 || *(void **) a[2] || *(int *) a[5] || u->x_bias || u->gate_bias || u->x_scale || u->gate_scale || u->shared_up || (fu && (!u->gate || K[i].nc != 1))) { fprintf(stderr, "MUSE_TR: この形の計算はまだありません: %s\n", K[i].name); fflush(stderr); ExitProcess(78); }
             const void * x = *(void **) a[0], * y = *(void **) a[1], * gate = fu ? u->gate : 0; void * dst = *(void **) a[4]; const int nx = *(int *) a[6], nr = *(int *) a[7], n = K[i].nc, wide = nx > 8192, sm_ = n == 1 && !fu && !wide && nr <= 8192;
-            int bpr = *(int *) a[9], nch = nx / 32, sy = *(int *) a[10], sd = *(int *) a[11], glu = fu ? u->glu_op : 0, nw = (nch + 31) / 32, e = 0; const int lim = wide ? WIDE : 8; const int isf = fine && nx == FN_E && nr == FN_F; unsigned long long side = isf && fu ? d_side : 0; if (isf) fine_tap(fu ? gate : x, fu ? x : 0, n, stream); mm_last = nx == 4096 ? 'O' : nx > 8192 ? 'D' : nr == FN_F ? 'F' : 'Q';
+            int bpr = *(int *) a[9], nch = nx / 32, sy = *(int *) a[10], sd = *(int *) a[11], glu = fu ? u->glu_op : 0, nw = (nch + 31) / 32, e = 0; const int lim = wide ? WIDE : 8; const int isf = fine && nx == FN_E && nr == FN_F; unsigned long long side = isf && fu ? d_side : 0; if (isf) fine_tap(fu ? gate : x, fu ? x : 0, n, stream); if (gout && nx == FN_E && nr == FN_F) ffn_seen(fu ? gate : x, fu ? x : 0); mm_last = nx == 4096 ? 'O' : nx > 8192 ? 'D' : nr == FN_F ? 'F' : 'Q';
             for (int j = 0; j < n && !e; j += lim) {
                 const int nc = n - j < lim ? n - j : lim; const char * yj = (const char *) y + (size_t) j*sy*36; float * dj = (float *) dst + (size_t) j*sd;
                 void * p[10] = { &x, &gate, &yj, &dj, &bpr, &nch, &sy, &sd, &glu, &side };
@@ -241,7 +269,7 @@ __declspec(dllexport) int cudaLaunchKernel(const void * f, dim3 g, dim3 b, void 
             return 0;
         }
         if (K[i].type > 16 && !all) break;
-        if (K[i].mmq && all && is_ours(*(int *) a[15] * 256, *(int *) a[13])) { const int nx = *(int *) a[15] * 256, nr = *(int *) a[13]; if (fine && nx == FN_E && nr == FN_F) fine_tap(*(const void **) a[0], 0, yin.nt, stream); mm_last = nx == 4096 ? 'O' : nx > 8192 ? 'D' : nr == FN_F ? 'F' : 'Q'; }
+        if (K[i].mmq && all && is_ours(*(int *) a[15] * 256, *(int *) a[13])) { const int nx = *(int *) a[15] * 256, nr = *(int *) a[13]; if (fine && nx == FN_E && nr == FN_F) fine_tap(*(const void **) a[0], 0, yin.nt, stream); if (gout && nx == FN_E && nr == FN_F) ffn_seen(*(const void **) a[0], 0); mm_last = nx == 4096 ? 'O' : nx > 8192 ? 'D' : nr == FN_F ? 'F' : 'Q'; }
         if (!(K[i].nc ? is_ours(*(int *) a[6], *(int *) a[7]) : K[i].mmq ? is_ours(*(int *) a[15] * 256, *(int *) a[13]) : 0)) break;
         if (K[i].nc && g.y == 1 && g.z == 1 && (K[i].nc <= 4 || *(int *) a[6] <= 8192) && (K[i].fused ? fastg : fast[K[i].nc])) {  // 速い計算が使える形か
             const fusion_t * u = (const fusion_t *) a[3]; const int nx = *(int *) a[6], nr = *(int *) a[7], type = *(int *) a[5], fu = K[i].fused;

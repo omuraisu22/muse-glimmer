@@ -46,7 +46,7 @@ def main():
     if env("TR_STAGE", "") == "hyb":  # GPU と CPU に同時に計算させるときの、受け渡しの遅れ (src/gpu/hyb/hybtest.c)
         wait()
         for n in env("TR_THREADS", "14").split(","):
-            q = subprocess.run([str(L.safe("hybtest.exe")), str(L.safe("hyb.cubin")), str(int(n))], capture_output=True, text=True, encoding="utf-8", errors="replace"); say(q.stdout.strip() + ("" if q.returncode == 0 else f" 失敗 {q.returncode} {q.stderr[-400:]}"))
+            q = subprocess.run([str(L.safe("hybtest.exe")), str(L.safe("hyb.cubin")), str(int(n))], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=1200); say(q.stdout.strip() + ("" if q.returncode == 0 else f" 失敗 {q.returncode} {q.stderr[-400:]}"))
         return
     wait()
     L.setup_tr("select-12.dll", "cudart-tr1.dll")
@@ -90,7 +90,7 @@ def kld():
         for kv in ex.split(",") if ex else []:
             k, v = kv.split("=", 1); e[k] = v.replace("+", ",")
         out = L.LOOP / f"kld-{env('TR_OUT', '')}{i}.bin"
-        q = subprocess.run([str(exe), str(model), str(L.LOOP / "kld-text.bin"), str(out)], cwd=L.TR, env=e, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        q = subprocess.run([str(exe), str(model), str(L.LOOP / "kld-text.bin"), str(out)], cwd=L.TR, env=e, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=1200)
         if q.returncode:
             say(f"[{r}] 失敗 {q.returncode} {(q.stdout + q.stderr)[-800:]}"); continue
         a = np.fromfile(out, np.float32).reshape(-1, 64, 2)
@@ -122,7 +122,7 @@ def real():
         k, v = kv.split("=", 1); assert k.startswith("MUSE_"); e[k] = v
     if env("TR_DLL", ""):  # GPU の計算をはさむ DLL だけを、ためしに取りかえる (あとで戻す)
         keep = (srv.parent / "cudart64_12.dll").read_bytes(); L.swap(L.safe(env("TR_DLL", "")), srv.parent / "cudart64_12.dll")
-    q = subprocess.run([str(exe), m, str(L.safe(env("TR_TEXT", "kld-text.bin"))), str(L.safe(f"kld-{env('TR_OUT', 'real')}.bin"))], cwd=srv.parent, env=e, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    q = subprocess.run([str(exe), m, str(L.safe(env("TR_TEXT", "kld-text.bin"))), str(L.safe(f"kld-{env('TR_OUT', 'real')}.bin"))], cwd=srv.parent, env=e, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=1200)
     if env("TR_DLL", ""):
         (srv.parent / "old.part").write_bytes(keep); os.replace(srv.parent / "old.part", srv.parent / "cudart64_12.dll")
     say(f"{name} {env('TR_ENV', '')}: " + (q.stdout.strip().splitlines() or ["?"])[-1] + ("" if q.returncode == 0 else f" 失敗 {q.returncode} {q.stderr[-800:]}"))
@@ -137,7 +137,7 @@ def mm():
     e, cmd = read_bat(name); d = Path(cmd.split()[0]).parent; m = re.search(r" -m (\S+)", cmd)[1]; exe = d / "muse-mm.exe"; shutil.copy2(L.safe("muse-mm.exe"), exe)
     for kv in env("TR_ENV", "").split(",") if env("TR_ENV", "") else []:
         k, v = kv.split("=", 1); assert k.startswith("MUSE_"); e[k] = v
-    q = subprocess.run([str(exe), m, ls], cwd=d, env=e, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    q = subprocess.run([str(exe), m, ls], cwd=d, env=e, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=1200)
     say(f"{name} {env('TR_ENV', '')} 1語ずつとまとめての違い:\n" + q.stdout + ("" if q.returncode == 0 else f" 失敗 {q.returncode} {q.stderr[-800:]}"))
 
 

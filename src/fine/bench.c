@@ -23,7 +23,9 @@ static DWORD WINAPI th(LPVOID a) {
     return 0;
 }
 static uint32_t rs = 1; static uint32_t rnd(void) { rs ^= rs << 13; rs ^= rs >> 17; rs ^= rs << 5; return rs; }
+static DWORD WINAPI dog(LPVOID a) { Sleep(120000); printf(" 2分たったので、やめます\n"); fflush(stdout); TerminateProcess(GetCurrentProcess(), 3); return 0; }  // 何があっても、2分で終わる
 int main(int c, char ** v) {
+    { HANDLE d = CreateThread(0, 0, dog, 0, 0, 0); SetThreadPriority(d, THREAD_PRIORITY_TIME_CRITICAL); }
     const int K = c > 2 ? atoi(v[2]) : 3300, rep = c > 3 ? atoi(v[3]) : 200; if (!fn_open(v[1])) { printf("読めません\n"); return 1; }
     const size_t RG = fn_layout(FN_NT).size; ho = VirtualAlloc(0, RG*FN_RG, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE); be = VirtualAlloc(0, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE); fn_start(ho, be); for (int l = 0; l < 64; l++) if (FM.nb[l]) { ls[nl++] = l; NR = FM.nb[l]*256; }
     SYSTEM_INFO si; GetSystemInfo(&si); printf("論理コア %d、層 %d、部品 %d個\n", (int) si.dwNumberOfProcessors, FM.n, K); fflush(stdout); SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);

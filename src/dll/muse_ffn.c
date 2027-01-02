@@ -702,6 +702,9 @@ static struct {
     const char *log;
 } O;
 static int mo_state;
+// 見渡しを GPU がすませていれば、その答え (全部の単語の、おおまかな値) を使う (src/gpu/out.cu)。chk: GPU が使った入力のはじめの16個。同じ入力のものか、ここで確かめる
+static const float *go_lg, *go_chk; static int go_n, go_on; static int64_t go_hit, go_miss;
+void muse_set_gout(const float *lg, const float *chk, int n) { go_lg = lg; go_chk = chk; go_n = n; }
 
 static int mo_init(void) {
     const char *path = getenv("MUSE_OUT"), *rg = getenv("MUSE_OUT_RANGE");
@@ -741,6 +744,8 @@ int muse_out_try(const struct ggml_tensor *d, const struct ggml_compute_params *
         if (nt == 1) mf_dump(63, x->data, (size_t) E * 4);
         if (!O.W) O.W = mf_copy(w);
         O.t0 = O.log ? ggml_time_us() : 0;
+        go_on = go_lg && nt <= go_n; for (int t = 0; go_on && t < nt; t++) go_on = !memcmp((const char *) x->data + t * x->nb[1], go_chk + 16 * t, 64);
+        if (go_on) go_hit++; else go_miss++;
         if (qs * MO_NT > O.qs) { if (O.q) ggml_aligned_free(O.q, O.qs); O.q = (char *) ggml_aligned_malloc(qs * MO_NT); O.qs = qs * MO_NT; }
         atomic_store_explicit(&O.chunk, 0, memory_order_relaxed);
     }
@@ -748,6 +753,7 @@ int muse_out_try(const struct ggml_tensor *d, const struct ggml_compute_params *
     for (int t; (t = atomic_fetch_add_explicit(&O.chunk, 1, memory_order_relaxed)) < nt; ) {
         const float *f = (const float *) ((const char *) x->data + t * x->nb[1]);
         ggml_get_type_traits_cpu(vt)->from_float(f, O.q + t * qs, E);
+        if (go_on) continue;
         O.base[t] = sk_base(f, O.mu, 0, E);
         sk_table(f, O.idx, O.cr, 0, C, O.lut + (size_t) t * D * 4, O.sc + t * C);
     }
@@ -762,6 +768,11 @@ int muse_out_try(const struct ggml_tensor *d, const struct ggml_compute_params *
     for (int t = 0; t < nt; t++) mx[t] = -INFINITY;
     const size_t bs = (size_t) O.D0 * 4;  // 32行ぶんのバイト数
     for (int c0; (c0 = atomic_fetch_add_explicit(&O.chunk, 4, memory_order_relaxed)) * 32 < V; ) {
+        if (go_on) {
+            const int r0 = c0 * 32, r1 = MIN(V, r0 + 128);
+            for (int t = 0; t < nt; t++) { const float *g = go_lg + (size_t) t * V; float *o = (float *) ((char *) d->data + t * d->nb[1]); __m256 q = _mm256_set1_ps(-INFINITY); for (int r = r0; r < r1; r += 8) { const __m256 v = _mm256_loadu_ps(g + r); _mm256_storeu_ps(o + r, v); q = _mm256_max_ps(q, v); } float u[8]; _mm256_storeu_ps(u, q); for (int j = 0; j < 8; j++) mx[t] = MAX(mx[t], u[j]); }
+            continue;
+        }
         for (int b = c0; b < MIN(V / 32, c0 + 4); b++) {
             __m256 acc[MO_NT][4];
             for (int t = 0; t < nt; t++) for (int j = 0; j < 4; j++) acc[t][j] = _mm256_setzero_ps();
@@ -824,7 +835,7 @@ int muse_out_try(const struct ggml_tensor *d, const struct ggml_compute_params *
                 for (int z = 0; z < MF_THREADS; z++) c += O.cnt[z][0];
                 FILE *f = fopen(O.log, "w");
                 if (f) {
-                    fprintf(f, "calls=%lld exact_per_token=%.1f ms_per_call=%.3f", (long long) O.n, (double) c / O.tok, O.us / 1000.0 / O.n);
+                    fprintf(f, "gpu=%lld/%lld calls=%lld exact_per_token=%.1f ms_per_call=%.3f", (long long) go_hit, (long long) (go_hit + go_miss), (long long) O.n, (double) c / O.tok, O.us / 1000.0 / O.n);
                     for (int g = 0; g < 2; g++) if (O.pn[g]) fprintf(f, " | %s n=%lld table=%.2f scan=%.2f wait=%.2f exact=%.2f", g ? "multi" : "single", (long long) O.pn[g], O.ph[g][0] / 1000.0 / O.pn[g], O.ph[g][1] / 1000.0 / O.pn[g], O.ph[g][2] / 1000.0 / O.pn[g], O.ph[g][3] / 1000.0 / O.pn[g]);
                     fclose(f);
                 }
