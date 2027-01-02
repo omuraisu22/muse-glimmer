@@ -9,6 +9,7 @@ RAM には、よく選ばれる順に並べて置く (CPU が、近い場所を�
 そのうち、gate と up を直してみて、出力の直しが大きかった TR_P の割合だけ、down の行を読んで足す。
 さらに、いつも大きく動く部品 (TR_EKEEP の割合) については、down の 元の重み − GPU の重み も 2bit で置いて、1語あたり TR_EK 個だけ、GPU の down の誤差も直す (TR_EK=0 なら置かない)。
 TR_BASE=V170 TR_NAME=F170 TR_K=3300 (「,」で並べると、賢さの見積もりはそれぞれについて出す。ファイルに書くしきい値は、はじめのもの)。TR_KEEP=0.6: よく選ばれる6割の部品だけを RAM に置く。
+TR_L0=20: 20層から後ろだけに清書をつける (TR_GPU0=11: GPU が FFN を計算する、はじめの層)
 TR_QUICK=1: 速さと動作の確かめ用。手がかりは選ぶ用の文章だけで、gate と up は単純に丸める
 TR_FROM=F170: gate・up・down の行は、前に作ったファイルのものを使う (時間のかかる丸めをしない)。しきい値と、down の誤差の分だけを作り直す
 TR_FAST=1: 賢さの見積もりは、選ぶ用の文章だけで行う (採点用のほうの数字は意味がない)
@@ -187,7 +188,7 @@ def main():
     tab = table([((A, pos[i]) if pos[i] >= 0 else (T8, i)) if small else (A, i) for i in uni], uni); XC, XS = [d.embed(tab) for d in cal], {k: [d.embed(tab) for d in (val, ev)] for k in KS}; del tab; free()
     nm, t0, LS, late, info = (lambda l, x: f"blk.{l}.{x}.weight"), time.time(), list(range(L0, LAYERS)), {}, []
     say(f"{NAME}: {BASE} の「清書」のファイルを作ります ({LS[0]}〜{LS[-1]}層、手がかり {sum(int(d.n.sum()) for d in cal)}語、1語あたり {KS}個)"); PART = Path(str(FILE) + ".part")
-    at0 = 4096; NR = int(round(NF * KP / 256)) * 256; LY = layout(NR, int(round(NF * EKP / 256)) * 256 if EK else 0); step = LY[4]; hd = bytearray(4096); struct.pack_into("<8s5I", hd, 0, b"MUSEFIN4", len(LS), E, NF, RA + RD, 0)
+    at0 = 4096; NR = int(round(NF * KP / 256)) * 256; LY = layout(NR, int(round(NF * EKP / 256)) * 256 if EK else 0); step = LY[4]; hd = bytearray(4096); struct.pack_into("<8s5I", hd, 0, b"MUSEFIN4", len(LS), E, NF, RA + RD, int(env("TR_GPU0", "11")))
     f = open(PART, "wb"); f.truncate(at0 + step * len(LS)); FL = Load(FROM) if FROM else None
     for i, l in enumerate(range(LAYERS)):
         g, w = norms(A, l), {x: load(A, nm(l, x)) for x in AT}

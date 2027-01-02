@@ -134,10 +134,11 @@ static void fine_setup(HMODULE m, void * mod, cu_get_t get) {
     CreateThread(0, 0, fine_logger, 0, 0, 0);
     fine = n; note("fine %s%d\n", set ? "" : "(no idle hook) ", n);
 }
-static int layer_of(const void * w) { for (int i = 0; i < nlw; i++) if (LW[i].p == w) return LW[i].l; if (nlw >= 128) return -1; int lo = 64; for (int l = 0; l < 64; l++) if (FM.nb[l] && l < lo) lo = l; LW[nlw].p = w; LW[nlw].l = lo + nlw/2; return LW[nlw++].l; }  // はじめて出てきた順に、2枚で1層
+static int layer_of(const void * w) { for (int i = 0; i < nlw; i++) if (LW[i].p == w) return LW[i].l; if (nlw >= 128) return -1; int lo = 64; for (int l = 0; l < 64; l++) if (FM.nb[l] && l < lo) lo = l; if (FM.first) lo = FM.first; LW[nlw].p = w; LW[nlw].l = lo + nlw/2; return LW[nlw++].l; }  // はじめて出てきた順に、2枚で1層
 static void fine_tap(const void * w, const void * w2, int nt, void * st) {  // FFN の1枚目の掛け算の直前。w: gate、w2: いっしょに計算するときの up
     const int l = layer_of(w); if (w2) layer_of(w2); if (cj.on && l == cj.layer) return;  // 2枚目
-    cj.on = 0; if (l < 0 || l >= 64 || !FM.nb[l] || nt < 1 || nt > FN_NT || yin.nt != nt || !yin.x) { note("fine skipped %s%d\n", "", l*10000 + nt*100 + yin.nt); return; }
+    cj.on = 0; if (l >= 0 && l < 64 && !FM.nb[l]) return;  // 清書をしない層
+    if (l < 0 || l >= 64 || nt < 1 || nt > FN_NT || yin.nt != nt || !yin.x) { note("fine skipped %s%d\n", "", l*10000 + nt*100 + yin.nt); return; }
     cj.on = 1; cj.layer = l; cj.nt = nt; cj.h = (size_t) (l % FN_RG) * RG; cj.L = fn_layout(nt); if (yin.mul && nnl < 128) { NL[nnl].p = yin.mul; NL[nnl++].l = l; }  // この正規化の次が、この層の FFN
     const void * x = yin.x; unsigned long long hy = ho_d + cj.h + cj.L.y, ht = ho_d + cj.h + cj.L.tag; long long s = yin.s; float idy = 1.0f/FM.dy[l]; uint32_t job = (uint32_t) l | (uint32_t) nt << 8; void * p[8] = { &x, &hy, &ht, &s, &idy, &d_st, &be_d, &job }; go_(fk[0], 26, (unsigned) nt, 256, st, p);
 }

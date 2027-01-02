@@ -34,6 +34,7 @@ static uint8_t * grab(size_t n) {
 int fn_open(const char * path) {
     FILE * f = fopen(path, "rb"); uint8_t h[4096]; if (!f) return 0;
     uint32_t v[5]; if (fread(h, 1, 4096, f) != 4096 || memcmp(h, "MUSEFIN4", 8)) { fclose(f); return 0; } memcpy(v, h + 8, 20); if (v[0] > 52 || v[1] != FN_E || v[2] != FN_F || v[3] != FN_RA + FN_RD) { fclose(f); return 0; }
+    FM.first = (int) v[4];
     for (uint32_t i = 0; i < v[0]; i++) {
         struct { uint32_t l; float tau, dy, cut; uint32_t nr, ne; uint64_t at; float cut2; uint32_t no[3]; } r; memcpy(&r, h + 64 + 48 * i, 48); const uint32_t l = r.l, nr = r.nr; const uint64_t at = r.at; if (l >= 64 || nr > FN_F || nr % 256 || r.ne > nr) { fclose(f); return 0; }
         const size_t step = o_end(nr, r.ne); uint8_t * p = grab(step); if (!p) { fclose(f); return 0; }
