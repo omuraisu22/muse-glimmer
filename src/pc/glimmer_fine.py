@@ -73,6 +73,21 @@ class Fine:
         m = self.score(a, u) >= tau; d = self.diff(y, a, u) * m; r = (d * self.c["td"]).abs() > cut; return had(lin(d * r, self.d), 1) * rmk.SG[E], m, r
 
 
+class Load:
+    """できたファイルを読んで、PyTorch で同じ計算をする (glimmer_same.py で、本物の答えとくらべるため)"""
+
+    def __init__(self, name):
+        self.f = open(G / "llama-r" / f"muse-fine-{name}.bin", "rb"); h = self.f.read(4096); assert h[:8] == b"MUSEFIN2", h[:8]; self.t = {}; lab.HAD = hadamard(DEV); rmk.signs()
+        for i in range(struct.unpack_from("<I", h, 8)[0]):
+            l, tau, dy, cut, nr, _, at = struct.unpack_from("<IfffIIQ", h, 64 + 32 * i); self.t[l] = (tau, dy, cut, nr, at)
+
+    def load(self, l):
+        tau, dy, cut, nr, at = self.t[l]; self.f.seek(at); cst = np.frombuffer(self.f.read(NF * 8), "<f4").reshape(NF, 2).copy(); mp = np.frombuffer(self.f.read(NF * 2), "<u2").astype(np.int64); self.f.seek(at + (NF * 10 + 4095) // 4096 * 4096); rows = np.frombuffer(self.f.read(nr * ROW), np.uint8).reshape(nr, ROW); ok = torch.from_numpy(np.where(mp < nr)[0]).to(DEV); ix = torch.from_numpy(mp[mp < nr]).to(DEV); c = {"dy": dy, "ca": torch.from_numpy(cst[:, 0]).to(DEV), "cu": torch.from_numpy(cst[:, 1]).to(DEV)}; sc = torch.from_numpy(rows[:, :12].copy().view("<f4")).to(DEV)
+        for k, (q, a) in enumerate((("g", 64), ("u", 1728), ("d", 3392))):
+            b = torch.from_numpy(rows[:, a:a + 1664].copy()).to(DEV).view(nr, 52, 32); v = torch.full((NF, E), 1, dtype=torch.uint8, device=DEV); v[ok] = torch.stack([b >> 2 * j & 3 for j in range(4)], 2).view(nr, E)[ix]; t = torch.zeros(NF, device=DEV); t[ok] = sc[ix, k]; c["q" + q] = v; c["t" + q] = t
+        return Fine(c), tau, cut
+
+
 def make(l, H, T8, A, g, ys):
     """H: 回転した入力の関係。ys: 入力の見本"""
     nm = lambda x: f"blk.{l}.{x}.weight"; SG, pn = rmk.SG[E], g["post_ffw_norm"]; fac = None if QUICK else factor(H); c, r = {}, {}; t = had(ys[:4096] * SG, 1)

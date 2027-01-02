@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """本物の llama.cpp (GPU と CPU の自作の計算) の答えが、この道具 (PyTorch) の計算と合っているか、元のモデルからどれだけずれているかを確かめる。
 文章は、Glimmer 自身が書いた答え 16本 (loop/kld-text.bin、答え 5,018語)。本物のほうは glimmer_bench.py の TR_STAGE=real で、1語ずつ読ませて上位64個の確率を記録しておく (loop/kld-<名前>.bin)。
-TR_LIST=V170,V141+e7: PyTorch で計算するモデル (元のモデル Q8 は、はじめに1回だけ)。TR_REAL=V170,V141: くらべる記録。結果は loop/same-result.json。
+TR_LIST=V170,V141+e7: PyTorch で計算するモデル (元のモデル Q8 は、はじめに1回だけ)。うしろに ~FQ2 を付けると、「清書」つき (muse-fine-FQ2.bin。しきい値の倍率は TR_GAIN)。TR_REAL=V170,V141: くらべる記録。結果は loop/same-result.json。
 TR_TEXT=kld-short.bin: 使う文章のファイル。PyTorch の計算のほうも、同じ形 (上位64個の番号と確率) で loop/same-<モデル>-<文章>.bin に書く"""
 from concurrent.futures import ThreadPoolExecutor
 from glimmer_core import *
@@ -37,19 +37,30 @@ def main():
         if name == "Q8" and f.exists():
             X, on = torch.load(f); on = on.to(DEV)
         else:
-            t0 = time.time(); k_, _, sparse = name.partition("+"); A = T8 if name == "Q8" else open_(k_, T8); small = A.t["token_embd.weight"][0][1] == len(keep)
+            t0 = time.time(); k_, _, fine = name.partition("~"); k_, _, sparse = k_.partition("+"); late, FL = {}, None
+            if fine:
+                from glimmer_fine import Load
+                FL = Load(fine); gain, cn = float(env("TR_GAIN", "1")), [0., 0]
+            A = T8 if name == "Q8" else open_(k_, T8); small = A.t["token_embd.weight"][0][1] == len(keep)
             X = D.embed(table([((A, pos[i]) if pos[i] >= 0 else (T8, i)) if small else (A, i) for i in uni], uni)); S = Sparse(SPARSE, OUT / f"est-{sparse}.pt" if sparse != "20" else None) if sparse else None
             g_ = [norms(A, l) for l in range(LAYERS)]; read = lambda l: {x: T8.raw(nm(l, x)) for x in AT + FF}; nxt = ex.submit(read, 0) if name == "Q8" else None
             for l in range(LAYERS):
                 raw = nxt.result() if nxt else None; nxt = ex.submit(read, l + 1) if raw and l + 1 < LAYERS else None
                 for names in (AT, FF):
                     w = {x: decode(raw.pop(x), *T8.t[nm(l, x)][:2]).to(BF) if raw else load(A, nm(l, x)) for x in names}; zs = S.load(l) if S and names is FF and l in S.l else None
+                    fi = FL.load(l) if FL and names is FF and l in FL.t else None
                     for i in range(len(X)):
-                        x = X[i].to(DEV).float(); X[i] = (att(x, g_[l], w) if names is AT else ffn(x, g_[l], w, zs, D.ans(i) if zs is not None else None)).to(BF).to("cpu")
+                        x = X[i].to(DEV).float()
+                        if fi:  # 清書: 足りない分は、次の層の注意のあとで足す
+                            y = (rms(x) * g_[l]["ffn_norm"]).view(-1, E); a, u = lin(y, w["ffn_gate"]), lin(y, w["ffn_up"]); v = lin(F.silu(a) * u, w["ffn_down"]); rr = torch.rsqrt((v ** 2).mean(-1, keepdim=True) + 1e-8); d, m, _ = fi[0].run(y, a, u, fi[1] * gain, fi[2]); cn[0] += float(m.sum()); cn[1] += len(y); c_ = (d * rr).view(x.shape); x = x + (v * rr * g_[l]["post_ffw_norm"]).view(x.shape); X[i] = (x + c_ if l == LAYERS - 1 else x).to(BF).to("cpu"); late[i] = c_.to(BF).to("cpu"); continue
+                        X[i] = (att(x, g_[l], w) + (late.pop(i).to(DEV).float() if i in late else 0) if names is AT else ffn(x, g_[l], w, zs, D.ans(i) if zs is not None else None)).to(BF).to("cpu")
+                    del fi
                     del w, zs; free()
                 if l % 13 == 12:
                     print(f"  {name} {l + 1}/{LAYERS}層 {time.time() - t0:.0f}秒", flush=True)
             on = A.w("output_norm.weight")
+            if FL:
+                say(f"  {name}: 1語あたり {cn[0] / cn[1]:.0f}個")
             if name == "Q8":
                 save((X, on.cpu()), f)
         O, c, r, out = head(T8, keep), 0, {x: [] for x in todo}, []

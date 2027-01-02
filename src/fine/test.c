@@ -1,13 +1,20 @@
-// 作業場での確かめ: 何本かのスレッドで、列に入れた仕事を片づける
+// 作業場での確かめ: 何本かのスレッドで、GPU の代わりに知らせを書いて、仕事を片づけさせる
 #include "fine.h"
 #include <pthread.h>
 #include <stdatomic.h>
+#include <stdlib.h>
+#include <string.h>
 #include <time.h>
 #include <immintrin.h>
-static atomic_int stop_;
+static atomic_int stop_; static uint32_t seq_; static uint8_t * ho; static fn_bell * be;
 static void * th(void * a) { const int i = (int) (long) a; while (!atomic_load_explicit(&stop_, memory_order_relaxed)) { fn_idle(i); _mm_pause(); } return 0; }
-double fn_bench(int layer, int nt, const int8_t * y, fn_tab * tab, const fn_ent * list, float * out, int nth, int rep) {
-    static _Alignas(64) volatile uint32_t dn[16], yt[26 * 64]; pthread_t t[FN_TH]; atomic_store(&stop_, 0); for (int i = 0; i < nth; i++) pthread_create(t + i, 0, th, (void *) (long) i); struct timespec a, b; clock_gettime(CLOCK_MONOTONIC, &a);
-    for (int r = 0; r < rep; r++) { const fn_job q = { layer, nt, y, yt, tab, list, out, dn }; const uint32_t n = fn_next(); fn_push(&q); for (int i = 0; i < 26 * nt; i++) yt[i] = n; for (int i = FN_NB - 1; i >= 0; i--) tab[i].seq = n; while (dn[0] != n) _mm_pause(); }
-    clock_gettime(CLOCK_MONOTONIC, &b); atomic_store(&stop_, 1); for (int i = 0; i < nth; i++) pthread_join(t[i], 0); return ((b.tv_sec - a.tv_sec)*1e3 + (b.tv_nsec - a.tv_nsec)/1e6)/rep;
+double fn_bench(int layer, int nt, const int8_t * y, const fn_tab * tab, const fn_ent * list, int nl, float * out, int nth, int rep) {
+    if (!ho) { ho = aligned_alloc(4096, fn_layout(FN_NT).size * FN_RG); memset(ho, 0, fn_layout(FN_NT).size * FN_RG); be = aligned_alloc(4096, 4096); memset(be, 0, 4096); fn_start(ho, be); }
+    pthread_t t[FN_TH]; atomic_store(&stop_, 0); for (int i = 0; i < nth; i++) pthread_create(t + i, 0, th, (void *) (long) i); struct timespec a, b; const fn_lay L = fn_layout(nt); uint8_t * H = ho + (layer % FN_RG) * fn_layout(FN_NT).size; double s = 0;
+    for (int r = 0; r < rep; r++) {
+        const uint32_t n = ++seq_; memcpy(H + L.y, y, (size_t) nt * FN_E); memcpy(H + L.list, list, (size_t) nl * 8); fn_tab * T = (fn_tab *) (H + L.tab); for (int i = 0; i < FN_NB; i++) { T[i].at = tab[i].at; T[i].n = tab[i].n; }
+        clock_gettime(CLOCK_MONOTONIC, &a); atomic_thread_fence(memory_order_seq_cst); for (int i = 0; i < nt * 26; i++) ((volatile uint32_t *) (H + L.tag))[i] = n; be[n % FN_BELL].job = layer | nt << 8; be[n % FN_BELL].seq = n; for (int i = FN_NB - 1; i >= 0; i--) T[i].seq = n;
+        while (*(volatile uint32_t *) (H + L.done) != n) _mm_pause(); clock_gettime(CLOCK_MONOTONIC, &b); s += (b.tv_sec - a.tv_sec)*1e3 + (b.tv_nsec - a.tv_nsec)/1e6;
+    }
+    memcpy(out, H + L.out, (size_t) nt * FN_E * 4); atomic_store(&stop_, 1); for (int i = 0; i < nth; i++) pthread_join(t[i], 0); return s/rep;
 }
