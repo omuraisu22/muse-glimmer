@@ -2,6 +2,7 @@
 """CPU の計算だけを、記録した入力で再生して、速さと答えを比べる (muse-replay.exe)。
 TR_RUNS: 「CPUのdll:層の間の休み(us):1語ごとの休み(us):くり返し:温めるか:環境変数=値,…」を空白で区切って並べる。答えは loop/replay-ref.bin と比べる (なければ書く)"""
 import os, shutil, socket, subprocess, sys, time
+from pathlib import Path
 import glimmer_loop as L
 from glimmer_core import say
 
@@ -31,6 +32,8 @@ def main():
         return aime()
     if env("TR_STAGE", "") == "llama-r":
         return llama_r()
+    if env("TR_STAGE", "") == "real":
+        return real()
     wait()
     L.setup_tr("select-12.dll", "cudart-tr1.dll")
     exe = L.TR / "muse-replay.exe"
@@ -88,6 +91,19 @@ def kld():
             kl[t] = float((p * np.log(np.maximum(p, 1e-12) / np.maximum(qv, 1e-12))).sum() - p.sum() + qv.sum())
         say(f"[{r}] ずれ {kl.mean():.5f} (中央 {np.median(kl):.5f})、1位が同じ {100 * (a[:, 0, 0] == ref[:, 0, 0]).mean():.2f}%  {last}")
     L.swap(L.safe("select-12.dll"), L.TR / "ggml-cpu-alderlake.dll")
+
+
+def real():
+    """起動ファイル (TR_BAT) と同じ設定で、同じ文章を1語ずつ読ませて、上位64個の確率を loop/kld-<TR_OUT>.bin に記録する (muse-kld.exe)。glimmer_same.py で、PyTorch の計算や元のモデルとくらべる"""
+    import re
+    wait(); name = env("TR_BAT", "")
+    if not re.fullmatch(r"Glimmer-[\w-]+\.bat", name):
+        raise ValueError("使えない名前")
+    e, cmd = read_bat(name); srv = Path(cmd.split()[0]); e["NCFFN"] = re.search(r"-ncffn (\d+)", cmd)[1]; m = re.search(r" -m (\S+)", cmd)[1]; exe = srv.parent / "muse-kld.exe"
+    if not exe.exists():
+        shutil.copy2(L.safe("muse-kld.exe"), exe)
+    q = subprocess.run([str(exe), m, str(L.LOOP / "kld-text.bin"), str(L.safe(f"kld-{env('TR_OUT', 'real')}.bin"))], cwd=srv.parent, env=e, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    say(f"{name}: " + (q.stdout.strip().splitlines() or ["?"])[-1] + ("" if q.returncode == 0 else f" 失敗 {q.returncode} {q.stderr[-800:]}"))
 
 
 def llama_r():

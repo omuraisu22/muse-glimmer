@@ -29,7 +29,23 @@ SIZE = {}  # 直し役の大きさの目安: (層, 重み) → 入力と出力�
 AVG = float(env("TR_AVG", "0"))  # 0.95 なら、倍率そのものではなく、最近の約20歩をならした平均で確かめて、書き出す (1歩に文章4本なので、1歩ごとのゆれが大きい)
 EVERY = int(env("TR_EVERY", "10"))  # 何歩ごとに、選ぶ用の文章で確かめるか
 F16 = {10: 80, 11: 108}  # 256個のまとまりの中の、倍率 (16bitの小数) の場所。ほかの形式は先頭
+OWN = float(env("TR_OWN", "0"))  # 学習用の文章のうち、Glimmer 自身が書いた文章 (glimmer-own.npz) の割合
 nm = lambda l, x: f"blk.{l}.{x}.weight"
+
+
+def mixed(z, n):
+    """よその模範解答と、Glimmer 自身が書いた文章を、割合 OWN でまぜる (ふだんの会話で出てくるのは、自分で書いた文章のほう)"""
+    o, L, r = np.load(ROOT / "loop" / "glimmer-own.npz"), z["tr_ids"].shape[1], np.random.default_rng(5); A, B = iter(r.permutation(len(z["tr_n"]))), iter(r.permutation(len(o["tr_n"]))); q = {k: [] for k in ("ids", "p", "n", "ja")}
+    while len(q["n"]) < n:
+        s, it = (o, B) if r.random() < OWN else (z, A); i = next(it, None)
+        if i is None:
+            break
+        m = min(int(s["tr_n"][i]), L)
+        if m - int(s["tr_p"][i]) < 40:
+            continue
+        for k, v in (("ids", s["tr_ids"][i][:L]), ("p", int(s["tr_p"][i])), ("n", m), ("ja", bool(s["tr_ja"][i]))):
+            q[k].append(v)
+    return {"tr_" + k: np.stack(v) if k == "ids" else np.array(v) for k, v in q.items()}
 
 
 def unpack(b, R, t):
@@ -218,6 +234,7 @@ def main():
     else:
         p_ = find(BASE); A = Gguf(p_)
     z, zt = np.load(DATA), np.load(TRAIN)
+    zt = mixed(zt, CHUNK * ROUNDS) if OWN else zt
     keep = z["keep"]
     pos = np.full(1 << 18, -1, np.int64); pos[keep] = np.arange(len(keep))
     small = A.t["token_embd.weight"][0][1] == len(keep)
@@ -466,7 +483,7 @@ def main():
         say("できました: lora.npz"); return
     if made:  # 作り直したモデルのときは、倍率だけを掛けた新しいフォルダを作る (GGUF にするのは別の道具)
         say("学習した倍率を掛けた重みを書き出しています"); m_ = json.loads((A.dir / "meta.json").read_text(encoding="utf-8")); (DIR / "meta.json").write_text(json.dumps({"base": m_["base"], "fresh": True, "norm": "norm.pt", "plan": m_.get("plan")}), encoding="utf-8")
-        save({**{nm(l, n): (G_[l][n] * torch.exp(P[l][n])).cpu() for l in range(L0, LAYERS) for n in NORM if n in P[l]}, "output_norm.weight": (on * torch.exp(P["on"]["on"])).cpu()}, DIR / "norm.pt")
+        save({**{k: v.cpu() for k, v in A.no.items()}, **{nm(l, n): (G_[l][n] * torch.exp(P[l][n])).cpu() for l in range(L0, LAYERS) for n in NORM if n in P[l]}, "output_norm.weight": (on * torch.exp(P["on"]["on"])).cpu()}, DIR / "norm.pt")
         for n_ in sorted(A.take):
             l, x = int(n_.split(".")[1]), n_.split(".")[2]; q = torch.load(A.dir / n_, map_location="cpu")
             if l >= L0 and "d_" + x in P[l]:

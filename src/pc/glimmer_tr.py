@@ -20,6 +20,7 @@ MODES = {"why": "glimmer_why",     # どこの圧縮が答えを悪くしてい�
          "p15": "glimmer_p15",     # 1.5bit の形式の、詰め方と GPU の計算の確かめ
          "attr": "glimmer_attr",  # 本当のずれを、重み1枚ごとに分ける
          "know": "glimmer_know",  # 短い答えの知識の質問で、正しい答えを言えるかを測る
+         "same": "glimmer_same",  # 本物の llama.cpp の答えを、この道具の計算や元のモデルとくらべる
          "calib": "glimmer_calib",  # 圧縮の手がかりの量をくらべる
          "remake": "glimmer_remake",  # V160: 注意と一部の FFN を、元の重みから作り直す
          "awake": "glimmer_awake"}  # 充電中は、勝手にスリープしないようにする。TR_STAGE=why なら、寝た理由や充電の記録を見るだけ
