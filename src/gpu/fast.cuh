@@ -105,8 +105,11 @@ template <int NC> FI void sum4(const float (&v)[NC][4], float (&out)[NC]) {  // 
     }
 }
 #define FSTEP 64
-template <class F, int NC, bool FUSE, int RB>
-FI void fmv(const uint8_t * __restrict__ x, const uint8_t * __restrict__ gate, const block_q8_1 * __restrict__ y, float * __restrict__ dst, const int bpr, const int nch, const int sy, const int sd, const int glu, float * __restrict__ side = nullptr) {  // side: FUSE のとき、up と gate の答えも別々に書く (「清書」用)
+// 「清書」で直す部品を選ぶ (1語のとき。fine.cu の fn_pick と同じ)。cst: 部品ごとの (gate の誤差、up の誤差)、inv: 部品 → RAM の何行目か。まとまり (256行) ごとに、大事なものから並べて書き出す
+struct fn_tab_ { uint32_t at, n, seq, pad; };
+struct fn_pk { const float2 * cst; const uint16_t * inv; uint2 * list; fn_tab_ * tab; const uint32_t * st; float tau; int32_t cap; };
+template <class F, int NC, bool FUSE, int RB, bool PK = false>
+FI void fmv(const uint8_t * __restrict__ x, const uint8_t * __restrict__ gate, const block_q8_1 * __restrict__ y, float * __restrict__ dst, const int bpr, const int nch, const int sy, const int sd, const int glu, float * __restrict__ side = nullptr, const fn_pk * pk = nullptr) {  // PK: pk の部品選びも行う。side: FUSE のとき、up と gate の答えも別々に書く (「清書」用)
     extern __shared__ float sh[];
     const int nw = blockDim.y, c = 32*threadIdx.y + threadIdx.x, r0 = RB*blockIdx.x, fb = F::FB*bpr; const bool live = c < nch; const int cc = live ? c : 0;
     const uint32_t z = threadIdx.x >> 5; uint32_t lo[2]; tab<F>(lo, z);
@@ -121,6 +124,7 @@ FI void fmv(const uint8_t * __restrict__ x, const uint8_t * __restrict__ gate, c
     typename F::H h = {}, k = {};
     const uint8_t * p = x + (size_t) (r0/4)*fb, * pg = gate + (FUSE ? (size_t) (r0/4)*fb : 0);
     if constexpr (RB < 256) if (r0 & 255) { F::warm(p, bpr, nch, cc, h); if constexpr (FUSE) F::warm(pg, bpr, nch, cc, k); }
+    __shared__ uint2 ls[2][2][PK ? RB/2 : 1]; __shared__ int lc[2][PK ? 2 : 1]; int ln[2] = { 0, 0 };  // 大事なもの・そのほか × 2組 (1組が 32行ずつ受け持つ)
     for (int r = 0; r < RB; r += FSTEP) {
         for (int i = 0; i < FSTEP; i += 4) {
             float o[NC]; typename F::In q;
@@ -149,6 +153,12 @@ FI void fmv(const uint8_t * __restrict__ x, const uint8_t * __restrict__ gate, c
                 for (int w = 0; w < nw; ++w) { s += sh[(w*NC + j)*FSTEP + c]; if constexpr (FUSE) a += sh[((nw + w)*NC + j)*FSTEP + c]; }
                 if constexpr (FUSE) {
                     if (side) { side[r0 + r + c] = a; side[19968 + r0 + r + c] = s; }
+                    if constexpr (PK) {
+                        const int j_ = r0 + r + c; const float2 k_ = pk->cst[j_]; const float g_ = 1.0f/(1.0f + expf(-a)), d_ = (g_ + a*g_*(1.0f - g_))*s, h_ = a*g_, e_ = d_*d_*k_.x + h_*h_*k_.y; const int l_ = threadIdx.x, q_ = e_ >= 4.0f*pk->tau ? 0 : e_ >= pk->tau ? 1 : 2;
+                        const uint2 o_ = make_uint2(pk->inv[j_], (uint32_t) __half_as_ushort(__float2half(a)) | (uint32_t) __half_as_ushort(__float2half(s)) << 16);
+#pragma unroll
+                        for (int i = 0; i < 2; ++i) { const uint32_t m = __ballot_sync(0xffffffffu, q_ == i); if (q_ == i) ls[i][threadIdx.y & 1][ln[i] + __popc(m & ((1u << l_) - 1))] = o_; ln[i] += __popc(m); }
+                    }
                     switch (glu) {
                         case GGML_GLU_OP_SWIGLU: s *= ggml_cuda_op_silu_single(a); break;
                         case GGML_GLU_OP_GEGLU:  s *= ggml_cuda_op_gelu_single(a); break;
@@ -160,6 +170,14 @@ FI void fmv(const uint8_t * __restrict__ x, const uint8_t * __restrict__ gate, c
         }
         __syncthreads();
     }
+    if constexpr (PK) {
+        if (c < FSTEP && !threadIdx.x) { lc[0][threadIdx.y] = ln[0]; lc[1][threadIdx.y] = ln[1]; } __syncthreads();
+        const int a0 = lc[0][0], a1 = a0 + lc[0][1], a2 = a1 + lc[1][0], n = a2 + lc[1][1]; const uint32_t at = (uint32_t) blockIdx.x*pk->cap; uint2 * o = pk->list + at;
+        for (int e = c; e < n; e += 32*nw) o[e] = e < a0 ? ls[0][0][e] : e < a1 ? ls[0][1][e - a0] : e < a2 ? ls[1][0][e - a1] : ls[1][1][e - a2];
+        __threadfence_system(); __syncthreads(); if (!c) { *(uint4 *) (pk->tab + blockIdx.x) = make_uint4(at, (uint32_t) n | (uint32_t) a1 << 16, *pk->st + 1, gridDim.x); __threadfence_system(); }
+    }
 }
 #define FMV(name, F, NC, FUSE, RB, REG) \
 extern "C" __global__ __maxnreg__(REG) void name(const uint8_t * x, const uint8_t * gate, const block_q8_1 * y, float * dst, int bpr, int nch, int sy, int sd, int glu, float * side) { fmv<F, NC, FUSE, RB>(x, gate, y, dst, bpr, nch, sy, sd, glu, FUSE ? side : nullptr); }
+#define FMVP(name, F, REG) \
+extern "C" __global__ __maxnreg__(REG) void name(const uint8_t * x, const uint8_t * gate, const block_q8_1 * y, float * dst, int bpr, int nch, int sy, int sd, int glu, const fn_pk pk) { fmv<F, 1, true, 256, true>(x, gate, y, dst, bpr, nch, sy, sd, glu, nullptr, &pk); }

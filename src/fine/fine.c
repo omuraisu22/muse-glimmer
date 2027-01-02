@@ -148,14 +148,17 @@ void fn_idle(int ith) {
     const int z = n % QN; if (atomic_load_explicit(&Q[z].sleft, memory_order_relaxed) <= 0) return;
     atomic_thread_fence(memory_order_acquire); const uint32_t job = be->job; const int l = job & 255, nt = job >> 8; if (l >= 64 || nt < 1 || nt > FN_NT || !FM.nb[l]) return;
     const fn_lay L = fn_layout(nt); uint8_t * H = HO + (size_t) (l % FN_RG) * fn_layout(FN_NT).size; const fn_tab * tab = (const fn_tab *) (H + L.tab); const volatile uint32_t * tag = (const volatile uint32_t *) (H + L.tag); const fn_ent * list = (const fn_ent *) (H + L.list); const int8_t * y = (const int8_t *) (H + L.y); float * out = (float *) (H + L.out);
-    const int nb = FM.nb[l]; int at[2*FN_NB + 1], sz, p;
+    int nb = 0, b0 = 0, at[2*FN_NB + 1], sz, p; const int nr = FM.nb[l]*256;
     for (int i = 0; i < nt*26; i++) while (tag[i] != n) { if (GONE) return; _mm_pause(); }
     atomic_thread_fence(memory_order_acquire);
-    if (nt <= PT) while (tab[nb - 1].seq != n && (p = take(&Q[z].pcur, n, nb*256 < fn_ahead ? nb*256 : fn_ahead & ~(PP - 1), PP, PP, &sz)) >= 0) {  // 先回り
+    for (;;) {  // リストがそろうのを待つあいだ、先回り
+        while (b0 < (nb ? nb : 1) && tab[b0].seq == n) { atomic_thread_fence(memory_order_acquire); if (!b0) { nb = (int) tab[0].nb; if (nb < 1 || nb > FN_NB) return; } b0++; }
+        if (nb && b0 == nb) break;
+        if (GONE) return;
+        if (nt > PT || (p = take(&Q[z].pcur, n, nr < fn_ahead ? nr : fn_ahead & ~(PP - 1), PP, PP, &sz)) < 0) { _mm_pause(); continue; }
         const uint8_t * r = FM.ra[l] + (size_t) p * FN_RA; for (int k = 0; k < sz; k++, r += FN_RA) { if (k + 2 < sz) fetch(r + 2*FN_RA, 0, FN_RA); for (int t = 0; t < nt; t++) dot2(r + OG, r + OU, y + (size_t) t * FN_E, &PG[n & 3][t][p + k], &PU[n & 3][t][p + k]); }
-        atomic_thread_fence(memory_order_release); PF[n & 3][p / PP] = n; if (GONE) return;
+        atomic_thread_fence(memory_order_release); PF[n & 3][p / PP] = n;
     }
-    for (int b = 0; b < nb; b++) while (tab[b].seq != n) { if (GONE) return; _mm_pause(); }
     atomic_thread_fence(memory_order_acquire); at[0] = 0; for (int b = 0; b < nb; b++) at[b + 1] = at[b] + (int) (tab[b].n >> 16);  // 大事なものを先に、残りをあとに
     for (int b = 0; b < nb; b++) at[nb + b + 1] = at[nb + b] + (int) ((tab[b].n & 0xffff) - (tab[b].n >> 16));
     const int N = at[2*nb]; int mine = 0, b = 0; int32_t ys[FN_NT];

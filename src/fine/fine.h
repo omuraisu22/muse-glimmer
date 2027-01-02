@@ -12,7 +12,7 @@
 #define FN_BELL 256
 #define FN_RG 4         // 受け渡しの場所の数。層の番号 % 4 の場所を使う (答えを足し終わってから次の層に進むので、ぶつからない)
 typedef struct { uint16_t j, t, a, u; } fn_ent;  // 部品の行の番号 (よく選ばれる順)、何語目か、GPU の gate と up の答え (半精度)
-typedef struct { uint32_t at, n; volatile uint32_t seq; uint32_t pad; } fn_tab;  // まとまりごとの、リストの中の場所と数 (下の16bit: 全部の数、上の16bit: そのうち、先に並んでいる大事なものの数)。seq が仕事の番号になったら、読んでよい
+typedef struct { uint32_t at, n; volatile uint32_t seq; uint32_t nb; } fn_tab;  // まとまりごとの、リストの中の場所と数 (nb: まとまりの数。下の16bit: 全部の数、上の16bit: そのうち、先に並んでいる大事なものの数)。seq が仕事の番号になったら、読んでよい
 typedef struct { volatile uint32_t job, seq; } fn_bell;  // GPU が仕事を始めた知らせ。job: 層 | 語数 << 8
 typedef struct { size_t done, tag, tab, list, out, y, size; int cap; } fn_lay;  // 受け渡しの場所の中の並び。done: 終わった仕事の番号、tag: y の 256個ごとの、書き終わった印 (語数 × 26)、cap: まとまり1つ・1語あたりの上限
 static inline fn_lay fn_layout(int nt) {

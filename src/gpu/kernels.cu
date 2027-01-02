@@ -11,3 +11,4 @@ FMV(f##_mv1g, F, 1, true, 256, 72) FMV(f##_mv1w, F, 1, false, RW, REGW) FMV(f##_
 SET(f15, F15, 72, RBW)
 SET(f20, F20, 72, RBW)
 SET(f30, F30, 72, RBW)
+FMVP(f15_mv1p, F15, 80) FMVP(f20_mv1p, F20, 80) FMVP(f30_mv1p, F30, 80)
