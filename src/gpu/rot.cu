@@ -2,8 +2,11 @@
 #include "src/common-arch.cuh"
 #include "src/common-context.cuh"
 #include "src/common-math.cuh"
+#include "src/quantize-types.cuh"
 #include "rot-signs.h"
-extern "C" __global__ void rot_q8(const float * __restrict__ x, block_q8_1 * __restrict__ y, const int64_t ne00, const int64_t s01, const int64_t s02, const int64_t s03, const int64_t ne0, const uint32_t ne1, const uint3 ne2) {
+// LAY 0: block_q8_1 (1〜8語)。1 と 2: block_q8_1_mmq (まとめて計算。倍率は 1 なら小数、2 なら 16bit の小数と合計)
+template <int LAY>
+static __device__ __forceinline__ void rot(const float * __restrict__ x, void * __restrict__ vy, const int64_t s01, const int64_t ne0, const int64_t ne1) {
     __shared__ float s[256];
     const int t = threadIdx.x, lane = t & 31; const int64_t i0 = 256*(int64_t) blockIdx.x + t, i1 = blockIdx.y;
     if (blockIdx.z) return;  // 使わない
@@ -20,5 +23,12 @@ extern "C" __global__ void rot_q8(const float * __restrict__ x, block_q8_1 * __r
     const float d = m/127.0f; const int q = m == 0.0f ? 0 : (int) roundf(v/d); int u = q;
 #pragma unroll
     for (int k = 1; k < 32; k <<= 1) u += __shfl_xor_sync(0xffffffffu, u, k);
-    block_q8_1 * b = y + (i1*ne0 + i0)/32; b->qs[lane] = (int8_t) q; if (!lane) b->ds = make_half2(d, d*u);
+    if constexpr (LAY == 0) { block_q8_1 * b = (block_q8_1 *) vy + (i1*ne0 + i0)/32; b->qs[lane] = (int8_t) q; if (!lane) b->ds = make_half2(d, d*u); }
+    else {
+        block_q8_1_mmq * b = (block_q8_1_mmq *) vy + (i0 >> 7)*ne1 + i1; const int g = t >> 5 & 3; b->qs[t & 127] = (int8_t) q;
+        if (!lane) { if constexpr (LAY == 1) b->d4[g] = d; else b->ds4[g] = make_half2(d, d*u); }
+    }
 }
+extern "C" __global__ void rot_q8(const float * x, block_q8_1 * y, const int64_t ne00, const int64_t s01, const int64_t s02, const int64_t s03, const int64_t ne0, const uint32_t ne1, const uint3 ne2) { rot<0>(x, y, s01, ne0, ne1); }
+extern "C" __global__ void rot_m1(const float * x, void * y, const int64_t s01, const int64_t ne0, const int64_t ne1) { rot<1>(x, y, s01, ne0, ne1); }
+extern "C" __global__ void rot_m2(const float * x, void * y, const int64_t s01, const int64_t ne0, const int64_t ne1) { rot<2>(x, y, s01, ne0, ne1); }

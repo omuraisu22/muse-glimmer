@@ -49,6 +49,42 @@ def q81(y):  # GPU の入力と同じ形 (32個ごとに、半精度の倍率2�
     return torch.cat((torch.cat((d, d), 1).contiguous().view(torch.uint8), q.view(torch.uint8)), 1).contiguous(), (q.float() * d.float()).view(y.shape)
 
 
+def fd(d):
+    """ggml の割り算用の3つの数 (init_fastdiv_values)"""
+    L = 0
+    while (1 << L) < d:
+        L += 1
+    return (((1 << 32) * ((1 << L) - d) // d + 1) & 0xffffffff, L, d)
+
+
+def batch(enc, rnd, U3, nt=64):
+    """まとめて計算 (mmq、64語): 回転つきの int8 化と、1枚・2枚重ね・2.06bit の掛け算"""
+    import glimmer_lab as lab, glimmer_remake as re_
+    M = Mod(ROOT / "glimmer" / "llama-r" / "all4.cubin"); q6, nul, bad = ctypes.c_int64, ctypes.c_void_p, 0
+    for R, C, nm in ((19968, 6656, "gate・up"), (6656, 19968, "down"), (6656, 4096, "注意 o")):
+        x = torch.randn(nt, C, device=DEV) * torch.exp(torch.randn(C, device=DEV)); t = lab.had(x * re_.SG[C], 1)
+        for two in (0, 1):
+            B = C // 256; y = torch.zeros((C // 128, nt, 144), dtype=torch.uint8, device=DEV); f = M.fn("rot_m1" if two else "rot_m2")
+            g1 = lambda: M.go(f, (C // 256, nt, 1), (256, 1, 1), 1024, [x, y, q6(C), q6(C), q6(nt)]); g1(); torch.cuda.synchronize(); tr = timing(g1)
+            d = y[..., :16].contiguous().view(torch.float32) if two else y[..., :16].contiguous().view(torch.float16)[..., 0::2].float()  # 128個ごとに4つ
+            v = (y[..., 16:].contiguous().view(torch.int8).float().view(C // 128, nt, 4, 32) * d[..., None]).permute(1, 0, 2, 3).reshape(nt, C)
+            e1 = float(((v - t).view(nt, -1, 32).abs() / (t.view(nt, -1, 32).abs().amax(-1, keepdim=True) / 127)).max()); bad += e1 > .6
+            o1, s1 = rnd(B, R), torch.rand(B, R, device=DEV) * .01 + .005; P = [(o1, s1)]; t1 = s1
+            if two:
+                P.append((rnd(B, R), s1 * (.3 + .2 * torch.rand(B, R, device=DEV)))); t1, t2 = near(s1, P[1][1])
+            w = enc.undo(1.5, o1, t1)
+            if two:
+                w += enc.undo(1.5, P[1][0], t2)
+            z = pack(P, R, B); del o1, s1, P
+            k = M.fn(f"_Z9mul_mat_qIL9ggml_type{18 if two else 19}ELi64ELb0EL9ggml_prec30ELb0ELb0EL14mmq_iter_order0EEvPKcS4_PKiS6_PK25ggml_cuda_mm_id_tile_specPvPfPKf11ggml_glu_opfSD_SD_5uint3iiiiiSF_SF_iiiSF_SF_iiiSF_SF_S0_")
+            M.ok(M.cu.cuFuncSetAttribute(k, 8, 83200)); dst, tmp, one = torch.empty((nt, R), device=DEV), torch.empty(64 * 256 * 128, device=DEV), U3(*fd(1))
+            go = lambda: M.go(k, (R // 256, 1, 1), (32, 4, 1), 83200, [z, nul(0), y, nul(0), nul(0), dst, tmp, nul(0), 0, ctypes.c_float(0), nul(0), nul(0), U3(*fd(B)), R, nt, B, nt, R, one, one, 0, 0, 0, one, one, 0, 0, 0, one, U3(0, 0, 0), 0])
+            go(); torch.cuda.synchronize(); u = v @ w.T; e = float((dst - u).abs().max() / u.abs().max()); bad += e > 1e-2; tt = timing(go)
+            say(f"まとめて {nt}語 {nm} {'2枚' if two else '1枚'}: 違い {e:.0e}、{tt:.3f}ms (1語 {tt / nt * 1e3:.1f}マイクロ秒)。回転 違い {e1:.2f} 目盛り、{tr * 1e3:.0f}マイクロ秒")
+            del w, z, dst, tmp, y, u, v, d; free()
+    return bad
+
+
 def main():
     begin()
     from glimmer_remake import Enc
@@ -95,6 +131,7 @@ def main():
             mb = len(x) / 1e6
             say(f"{nm} {'2枚' if two else '1枚'} ({mb:.1f}MB): " + "  ".join(f"{n}{'語' if isinstance(n, int) else ''} 違い{e:.0e} {t:.3f}ms ({(mb if isinstance(n, int) else 2 * mb) / t:.0f}GB/秒)" for n, (e, t) in r.items())); out[f"{nm} {two + 1}枚"] = {str(a): b for a, b in r.items()}
             del mats, x, w; free()
+    bad += batch(enc, rnd, u3)
     put(ROOT / "loop" / "p15-test.json", json.dumps(out, ensure_ascii=False, indent=1)); say(f"確かめ 終わり: 違いが大きいもの {bad}個")
 
 

@@ -5,12 +5,20 @@
 //  倍率: 1枚なら 16bit の小数。2枚なら、2つの倍率を 16bit に詰めてある: 上の9bit = 1枚目 2^(-7.5 - a*12.5/512)、下の7bit = 2枚目は1枚目の 2^(-b/32) 倍
 //  j ビット目の列は tr3 と同じ
 #pragma once
+#ifdef __CUDACC__
 #define P15_FN static __device__ __forceinline__
 P15_FN uint32_t p15_perm(uint32_t x, uint32_t y, uint32_t s) { uint32_t r; asm("prmt.b32 %0, %1, %2, %3;" : "=r"(r) : "r"(x), "r"(y), "r"(s)); return r; }
 P15_FN int p15_dp(uint32_t a, int b, int c) { int r; asm("dp4a.s32.s32 %0, %1, %2, %3;" : "=r"(r) : "r"(a), "r"(b), "r"(c)); return r; }
 P15_FN uint32_t p15_x3(uint32_t a, uint32_t b, uint32_t c) { uint32_t r; asm("lop3.b32 %0, %1, %2, %3, 0x96;" : "=r"(r) : "r"(a), "r"(b), "r"(c)); return r; }
-P15_FN uint32_t p15_sel(uint32_t a, uint32_t b, uint32_t m) { return (a & m) | (b & ~m); }
 P15_FN float p15_exp2(float x) { float r; asm("ex2.approx.ftz.f32 %0, %1;" : "=f"(r) : "f"(x)); return r; }
+#else  // 作業場での確かめ用: GPU と同じ動き
+#define P15_FN static inline
+P15_FN uint32_t p15_perm(uint32_t x, uint32_t y, uint32_t s) { const uint64_t v = (uint64_t) y << 32 | x; uint32_t r = 0; for (int i = 0; i < 4; i++) { const uint32_t c = s >> 4*i & 15, b = v >> 8*(c & 7) & 255; r |= (c & 8 ? (b & 128 ? 255u : 0u) : b) << 8*i; } return r; }
+P15_FN int p15_dp(uint32_t a, int b, int c) { for (int i = 0; i < 4; i++) c += (int) (int8_t) (a >> 8*i)*(int) (int8_t) ((uint32_t) b >> 8*i); return c; }
+P15_FN uint32_t p15_x3(uint32_t a, uint32_t b, uint32_t c) { return a ^ b ^ c; }
+P15_FN float p15_exp2(float x) { return exp2f(x); }
+#endif
+P15_FN uint32_t p15_sel(uint32_t a, uint32_t b, uint32_t m) { return (a & m) | (b & ~m); }
 P15_FN void p15_scale2(uint32_t v, float & a, float & b) { a = p15_exp2(-7.5f - (float) (v >> 7)*(12.5f/512.0f)); b = a*p15_exp2((float) (v & 127)*(-1.0f/32.0f)); }
 struct p15_hist { uint32_t a[2], b[3], c[3]; };  // 前の組のビット ([0] が1つ前)
 
@@ -40,4 +48,32 @@ P15_FN void p15_pair(uint32_t A, uint32_t B, uint32_t C, p15_hist & h, const int
     p15_nib(h.c[0] ^ h.c[1], p15_x3(B, A, q), p15_x3(C, h.a[1], q), n);
     p15_dot<0xf8d8bd81u, 0x7f432808u, NC>(n, u, s1);
     h.a[1] = h.a[0]; h.a[0] = A; h.b[2] = h.b[1]; h.b[1] = h.b[0]; h.b[0] = B; h.c[2] = h.c[1]; h.c[1] = h.c[0]; h.c[0] = C;
+}
+// どの行でも単独で読むもの (まとめて計算する mmq 用)。row: 行の通し番号、c: 32個のかたまりの番号、z: 何枚目か。v[l] は列 4*l 〜 4*l+3 の int8 4つ
+template <int ST>
+P15_FN uint32_t p15_word(const uint8_t * x, const int P, const int back, const int bpr, const int c, const int z, const int k) {
+    if ((P & 127) < back) return 0u;  // 並びの始まりより前は 0
+    const int Q = P - back, w = ST == 1 ? 3*(Q & 1) + k : 6*(Q & 1) + 3*z + k, sh = ST == 1 ? 1 : 2;
+    const uint8_t * b = x + (size_t) (Q >> 1)*(4*bpr*(ST == 1 ? 50 : 98)) + 8*bpr;
+    return *(const uint32_t *) (b + (size_t) ((w >> sh)*(8*bpr) + c)*(4 << sh) + 4*(w & ((1 << sh) - 1)));
+}
+template <int ST>
+P15_FN void p15_row(const uint8_t * x, const int row, const int bpr, const int c, const int z, uint32_t (&v)[8]) {
+    const int P = row >> 1;
+#define P15_W(b, k) p15_word<ST>(x, P, b, bpr, c, z, k)
+    const uint32_t A = P15_W(0, 0), a0 = P15_W(1, 0), a1 = P15_W(2, 0), b0 = P15_W(1, 1), b1 = P15_W(2, 1), b2 = P15_W(3, 1), c0 = P15_W(1, 2), c1 = P15_W(2, 2);
+    uint32_t n[4], lo = 0xefdbbf82u, hi = 0x7e412511u;
+    if (!(row & 1)) p15_nib(p15_x3(p15_x3(b0, c0, c1), a1, b2), p15_x3(c0, b1, a1), p15_x3(A, c0, a0) ^ p15_x3(b1, c1, P15_W(3, 2)), n);
+    else { const uint32_t q = p15_x3(a0, b1, b2); lo = 0xf8d8bd81u; hi = 0x7f432808u; p15_nib(c0 ^ c1, p15_x3(P15_W(0, 1), A, q), p15_x3(P15_W(0, 2), a1, q), n); }
+#undef P15_W
+#pragma unroll
+    for (int k = 0; k < 4; ++k) { v[2*k] = p15_perm(lo, hi, n[k]); v[2*k + 1] = p15_perm(lo, hi, n[k] >> 16); }
+}
+template <int ST>
+P15_FN uint32_t p15_sc(const uint8_t * x, const int row, const int bpr, const int kb) { return ((const uint16_t *) (x + (size_t) (row >> 2)*(4*bpr*(ST == 1 ? 50 : 98))))[4*kb + (row & 3)]; }
+// 2枚を1つの int8 にまとめる: (q1*a + q2*b)/(a + b)。f = 256*b/(a + b)
+P15_FN uint32_t p15_mix(uint32_t q1, uint32_t q2, const uint32_t f) {
+    q1 ^= 0x80808080u; q2 ^= 0x80808080u; const uint32_t g = 256u - f;
+    const uint32_t l = (q1 & 0x00ff00ffu)*g + (q2 & 0x00ff00ffu)*f + 0x00800080u, h = ((q1 >> 8) & 0x00ff00ffu)*g + ((q2 >> 8) & 0x00ff00ffu)*f + 0x00800080u;
+    return (((l >> 8) & 0x00ff00ffu) | (h & 0xff00ff00u)) ^ 0x80808080u;
 }
