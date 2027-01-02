@@ -123,6 +123,8 @@ def real():
         e["KCH"] = env("TR_KCH", "")
     for kv in env("TR_ENV", "").split(",") if env("TR_ENV", "") else []:  # MUSE_ で始まる設定だけを足す
         k, v = kv.split("=", 1); assert k.startswith("MUSE_"); e[k] = v
+    for k in env("TR_UNSET", "").split(",") if env("TR_UNSET", "") else []:  # 調べもの用: 起動ファイルの設定を外す
+        assert k.startswith("MUSE_"); e.pop(k, None)
     if env("TR_DLL", ""):  # GPU の計算をはさむ DLL だけを、ためしに取りかえる (あとで戻す)
         keep = (srv.parent / "cudart64_12.dll").read_bytes(); L.swap(L.safe(env("TR_DLL", "")), srv.parent / "cudart64_12.dll")
     q = subprocess.run([str(exe), m, str(L.safe(env("TR_TEXT", "kld-text.bin"))), str(L.safe(f"kld-{env('TR_OUT', 'real')}.bin"))], cwd=srv.parent, env=e, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=1200)

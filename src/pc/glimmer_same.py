@@ -43,16 +43,19 @@ def main():
                 FL = Load(fine); gain, cn = float(env("TR_GAIN", "1")), [0., 0]
             A = T8 if name == "Q8" else open_(k_, T8); small = A.t["token_embd.weight"][0][1] == len(keep)
             X = D.embed(table([((A, pos[i]) if pos[i] >= 0 else (T8, i)) if small else (A, i) for i in uni], uni)); S = Sparse(SPARSE, OUT / f"est-{sparse}.pt" if sparse != "20" else None) if sparse else None
+            import glimmer_side as sd; LT = sd.Late(A)
             g_ = [norms(A, l) for l in range(LAYERS)]; read = lambda l: {x: T8.raw(nm(l, x)) for x in AT + FF}; nxt = ex.submit(read, 0) if name == "Q8" else None
             for l in range(LAYERS):
                 raw = nxt.result() if nxt else None; nxt = ex.submit(read, l + 1) if raw and l + 1 < LAYERS else None
                 for names in (AT, FF):
                     w = {x: decode(raw.pop(x), *T8.t[nm(l, x)][:2]).to(BF) if raw else load(A, nm(l, x)) for x in names}; zs = S.load(l) if S and names is FF and l in S.l else None
-                    fi = FL.load(l) if FL and names is FF and l in FL.t else None
+                    fi = FL.load(l) if FL and names is FF and l in FL.t else None; lw = LT.load(l) if names is FF else None
                     for i in range(len(X)):
                         x = X[i].to(DEV).float()
                         if fi:  # 清書: 足りない分は、次の層の注意のあとで足す
                             x, c_, n_ = ffn2(fi, x, g_[l], w, gain); cn[0] += n_; cn[1] += x.shape[0] * x.shape[1]; X[i] = (x + c_ if l == LAYERS - 1 or NOW else x).to(BF).to("cpu"); late.update({} if NOW else {i: c_.to(BF).to("cpu")}); continue
+                        if lw:  # あと足し
+                            c_ = sd.Late.of(lw, x, g_[l]); x = ffn(x, g_[l], w); X[i] = (x + c_ if l >= sd.NOW else x).to(BF).to("cpu"); late.update({} if l >= sd.NOW else {i: c_.to(BF).to("cpu")}); continue
                         X[i] = (att(x, g_[l], w) + (late.pop(i).to(DEV).float() if i in late else 0) if names is AT else ffn(x, g_[l], w, zs, D.ans(i) if zs is not None else None)).to(BF).to("cpu")
                     del fi
                     del w, zs; free()
