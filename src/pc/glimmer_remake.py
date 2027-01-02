@@ -7,6 +7,7 @@
 TR_GRAD=g1: FFN の行ごとの「答えへの効き方」(glimmer_grad.py) を、行の重さ (TR_ROW 乗) と、手がかりの単語の重さ (TR_TOK 乗) に使う。
 TR_TOKENS=220000: 手がかりに、学習用の文章をこの語数だけ足す。TR_FRESH=1: 学習した正規化の倍率も使わず、元のものに戻す。
 計画の bit に "t24" と書くと、部品を大事な順に並べ、全部を 1.5625bit にして、大事な 24×256個だけ2枚目を重ねる。"""
+from concurrent.futures import ThreadPoolExecutor
 from glimmer_core import *
 from glimmer_eval import find, load
 from glimmer_lab import Mod, had, rot_h
@@ -23,7 +24,8 @@ RHO = float(env("TR_RHO", "0"))  # 2枚目の倍率 ÷ 1枚目の倍率 (0 な�
 SWEEP = int(env("TR_SWEEP", "1"))  # 見直しの回数 (down は、2以上のときだけ見直す。1回では変わらなかった)
 ST = {1.5625: (1.5,), 2.0625: (2,), 3.125: (1.5, 1.5), 3.0625: (1.5, 1.5)}
 JOINT = env("TR_JOINT", "1") == "1"  # 2枚重ねは、2枚いっしょに選ぶ (src/gpu/enc8.cu)。1枚ずつ順番に選ぶと、前の列の誤差の打ち消しが1枚ぶんの粗さでしか働かず、誤差がずっと大きい
-SEED = env("TR_SEED", "")  # 前に作ったフォルダ。同じ bit の重みは、作り直さずにもらう (2枚重ねは、いっしょに選んだものだけ)
+SEED = env("TR_SEED", "")  # 前に作ったフォルダ。同じ bit の重みは、作り直さずにもらう (2枚重ねは、いっしょに選んだものだけ)。学習したフォルダなら、正規化の倍率と、作り直す重みに掛ける倍率ももらう
+KQ = {"q2_K": 10, "q3_K": 11}  # CPU で計算する層の FFN (回転しない)
 ROTF = env("TR_ROTF", "") == "1"  # FFN と k・v も、入力側を回転してから圧縮する (GPU では、入力を int8 にするときに一緒に回転する)
 GRAD, ROW, TOKW, MORE = env("TR_GRAD", ""), float(env("TR_ROW", "1")), float(env("TR_TOK", "0.5")), int(env("TR_TOKENS", "0"))
 RD = tuple(float(v) for v in env("TR_RIDGE", "0.1,0.2").split(","))  # down の、ならし方
@@ -140,11 +142,12 @@ def unpack2(p):
     return torch.stack([p >> 2 * i & 3 for i in range(4)], -1).view(*p.shape[:-1], 256)
 
 
-def kq(w, t, imp):  # ふつうの 4〜5bit (ggml)
+def kq(w, t, imp):  # ふつうの 2〜5bit (ggml)。行を分けて、CPU のスレッドで分担する
     w = w.cpu().contiguous(); R, C = w.shape; n = C // 256 * TYPES[t][2]; b = np.empty(R * n, np.uint8)
     f = LIB.ggml_quantize_chunk; f.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int64, ctypes.c_int64, ctypes.c_int64, ctypes.c_void_p]; f.restype = ctypes.c_size_t
     i = imp.float().cpu().contiguous()
-    assert f(t, w.data_ptr(), b.ctypes.data, 0, R, C, i.data_ptr()) == len(b)
+    with ThreadPoolExecutor(os.cpu_count() or 1) as ex:
+        assert sum(ex.map(lambda a: f(t, w.data_ptr(), b.ctypes.data, a * C, min(256, R - a), C, i.data_ptr()), range(0, R, 256))) == len(b)
     return b
 
 
@@ -210,7 +213,7 @@ def main():
     lab.HAD = hadamard(DEV); signs(); DIR.mkdir(exist_ok=True)
     PL = json.loads((ROOT / "loop" / env("TR_PLAN", "v160-plan.json")).read_text())
     enc, A, T8 = Enc(), Gguf(find(BASE)), Gguf(Q8)
-    cf = OUT / BASE / "best.pt"; CA = torch.load(cf, map_location="cpu") if cf.exists() and any(CARRY.values()) else {}
+    cf = OUT / (SEED if SEED and (OUT / SEED / "best.pt").exists() else BASE) / "best.pt"; CA = torch.load(cf, map_location="cpu") if cf.exists() and any(CARRY.values()) else {}
     GR = torch.load(next(p for p in (OUT / f"grad-{GRAD}.pt", Path(r"D:\MuseWorkspace\glimmer-old\to-hdd-0101\v2") / f"grad-{GRAD}.pt") if p.exists()), map_location="cpu") if GRAD else None
     z = np.load(DATA); keep = z["keep"]; tiny = int(env("V2_TEST", "0")) > 0
     cal, val, ev = Docs(z, "cal", pick=np.arange(4) if tiny else None), Docs(z, "val", pick=np.array([0, 9]) if tiny else None), Docs(z, "ev", pick=np.array([0, 1, 20, 21]) if tiny else None)
@@ -220,11 +223,15 @@ def main():
         cals += mix(MORE, 1, tiny)
     nc = len(cals); sets = [val, ev, *cals]
     pos = np.full(1 << 18, -1, np.int64); pos[keep] = np.arange(len(keep)); fresh = env("TR_FRESH", "") == "1"  # 学習した正規化の倍率を使わず、元のものに戻す
-    todo = [n for n, r in PL.items() if r != "keep"]; put(DIR / "meta.json", json.dumps({"base": BASE, "fresh": fresh, "plan": env("TR_PLAN", "v160-plan.json")}))
+    todo = [n for n, r in PL.items() if r != "keep"]; meta = {"base": BASE, "fresh": fresh, "plan": env("TR_PLAN", "v160-plan.json")}
+    sm = json.loads((OUT / SEED / "meta.json").read_text(encoding="utf-8")) if SEED else {}; NO = {}
+    if sm.get("norm"):  # 学習した正規化の倍率
+        NO = {k: v.to(DEV) for k, v in torch.load(OUT / SEED / sm["norm"], map_location="cpu").items()}; meta["norm"] = "norm.pt"; save({k: v.cpu() for k, v in NO.items()}, DIR / "norm.pt")
+    put(DIR / "meta.json", json.dumps(meta))
     say(f"{NAME}: {BASE} の {len(todo)}枚を、元の重みから作り直します。手がかり {sum(len(d.n) for d in cals)}本 {sum(int(d.n.sum()) for d in cals)}語、行の重さ {GRAD or 'なし'}、偏り 注意{GA} FFN{GF}、ならし{RD}、見直し{SWEEP}回")
     l0 = 0
     if SEED:
-        sd = OUT / SEED; old = json.loads((ROOT / "loop" / json.loads((sd / "meta.json").read_text(encoding="utf-8"))["plan"]).read_text()); n = 0
+        sd = OUT / SEED; old = json.loads((ROOT / "loop" / sm["plan"]).read_text()); n = 0
         for x, r in PL.items():
             if r != "keep" and old.get(x) == r and (sd / x).exists() and not (DIR / x).exists() and (r not in (3.0625, 3.125) or torch.load(sd / x, map_location="cpu").get("joint")):
                 try:
@@ -243,6 +250,7 @@ def main():
         save(dict(r=rs, s=[(pack2(o), s.cpu().to(torch.float32)) for o, s in parts], rot=rot, d=d, joint=JOINT, **k), DIR / nm)
     for l in range(l0, LAYERS):
         t0, n_, g = time.time(), (lambda x: f"blk.{l}.{x}.weight"), norms(T8 if fresh else A, l)
+        g.update({x: NO[n_(x)] for x in NORM if n_(x) in NO})
         rate = lambda x: PL.get(n_(x), "keep"); msg = []; num = lambda r: 1.5625 if isinstance(r, str) else r
 
         def done(x):
@@ -311,7 +319,7 @@ def main():
                 msg = ["大事な3割の部品が占める割合 " + " ".join(f"{float(v[order[-6144:]].sum() / v.sum()):.2f}" for v in imp)]; del w8, q_, a_, u_, sg, si, m_, om; free()
 
         def plain(xs, C, get):
-            xs = [x for x in xs if rate(x) != "keep"]; fc = hc = None
+            xs = [x for x in xs if rate(x) != "keep" and rate(x) not in KQ]; fc = hc = None
             for x in xs:
                 w[x] = done(x)
                 if w[x] is not None:
@@ -340,13 +348,23 @@ def main():
                 if order is not None:
                     b = order.argsort(); q = q[:, b] if down else q[b]
                 w[x] = q.to(BF); del parts, q; free()
+        for x in FF:  # CPU で計算する層
+            if rate(x) in KQ:
+                w[x] = done(x)
+                if w[x] is None:
+                    im, n = torch.zeros(NF if x == "ffn_down" else E, device=DEV), 0
+                    for D, X in XC:
+                        for k in range(len(X)):
+                            for y in yf(X[k].to(DEV), D.use(k)).split(4096):
+                                im += ((mid(y, w) if x == "ffn_down" else y) ** 2).sum(0); n += len(y)
+                    q = dict(ggml=torch.from_numpy(kq(T8.w(n_(x)).float(), KQ[rate(x)], im / n)), t=KQ[rate(x)], d=T8.t[n_(x)][0][:2], rot=False); save(q, DIR / n_(x)); w[x] = reopen(enc, q)
         plain(("ffn_gate", "ffn_up"), E, lambda x, u: [yf(x, u)]); plain(("ffn_down",), NF, lambda x, u: (mid(y, w).flip(1) for y in yf(x, u).split(4096)))
         for X in S:
             for k in range(len(X)):
                 X[k] = ffn(X[k].to(DEV).float(), g, w).to(BF).to("cpu")
         del w; free()
         say(f"{l + 1}/{LAYERS}層 ({time.time() - t0:.0f}秒、あと約{(time.time() - t_all) / (l + 1 - l0) * (LAYERS - l - 1) / 60:.0f}分、{vram()}) {' '.join(msg)}")
-    T = torch.load(OUT / "teacher.pt"); O, on = head(T8, keep), T8.w("output_norm.weight"); new = on if fresh else A.w("output_norm.weight")
+    T = torch.load(OUT / "teacher.pt"); O, on = head(T8, keep), T8.w("output_norm.weight"); new = NO.get("output_norm.weight", on if fresh else A.w("output_norm.weight"))
     rv, re_ = score(val, S[0], T["val"], on, O, new, pos), score(ev, S[1], T["ev"], on, O, new, pos)
     J = json.loads(RES.read_text(encoding="utf-8")) if RES.exists() else {}
     J[NAME] = {"選ぶ用": rv.tolist(), "文章ごと": re_.tolist(), "日本語か": ev.ja.tolist()}; put(RES, json.dumps(J, ensure_ascii=False))

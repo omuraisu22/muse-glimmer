@@ -19,6 +19,7 @@ DIR = OUT / NAME
 RES = ROOT / "loop" / "learn-result.json"
 TRAIN = Path(env("TR_TRAIN", str(ROOT / "loop" / "glimmer-train2.npz")))
 EST, KEEP = env("TR_EST", ""), 12  # KEEP: この層より前の FFN の重みは動かさない
+NCPU = int(env("TR_CPU", "0"))  # FFN を CPU で計算する層の数。この層より前の FFN の重みと ffn_norm は動かさない (補助ファイルの 1bit版や行が、もとの重みに合わせてあるため)
 L0 = int(env("TR_L0", "0" if EST else "12"))  # この層から後ろを学習する
 CHUNK, ROUNDS = int(env("TR_CHUNK", "120")), int(env("TR_ROUNDS", "8"))
 LR, BS = float(env("TR_LR", "5e-4")), 4
@@ -117,6 +118,8 @@ class MatN:
     def get(self, sd):
         from glimmer_remake import reopen
         q = AHEAD.pop(self, None); q = q.result() if q else self.read(); R, C = self.d[1], self.d[0]
+        if sd is None and self.t in (10, 11):  # CPU で計算する層の、動かさない重み
+            return unpack(q["ggml"], R, self.t)
         w = reopen(self.enc, q, raw=True)
         if sd is not None:
             w = w.contiguous().view(R, C // 256, 256); w *= torch.exp(sd).to(BF)[..., None]
@@ -247,7 +250,7 @@ def main():
                 AHEAD[W[l, x]] = POOL.submit(W[l, x].read)
         if kind == "ffn" and sp and l in sp.l and ("sp", l) not in AHEAD:
             AHEAD["sp", l] = POOL.submit(sp.rows, l)
-    free_ = lambda l, x: not (EST and l < KEEP and x in FF + ("ffn_norm",))  # 動かしてよいか
+    free_ = lambda l, x: not ((EST and l < KEEP or l < NCPU) and x in FF + ("ffn_norm",))  # 動かしてよいか
     P = {l: {**{n: zero(*G_[l][n].shape) for n in NORM if free_(l, n)}, **{"s_" + x: zero(W[l, x].d[1]) for x in AT + FF if free_(l, x)},
              **{"d_" + x: zero(W[l, x].d[1], W[l, x].d[0] // 256) for x in AT + FF if free_(l, x)}} for l in range(L0, LAYERS)}
     for l in sp.l if sp else []:
@@ -462,7 +465,7 @@ def main():
             ("a", P[l]["la_" + n].cpu().numpy()), ("b", (P[l]["lb_" + n] * SIZE[l, n][1] / SIZE[l, n][0] / (P[l]["la_" + n].shape[1] * LORA) ** .5).cpu().numpy()))})
         say("できました: lora.npz"); return
     if made:  # 作り直したモデルのときは、倍率だけを掛けた新しいフォルダを作る (GGUF にするのは別の道具)
-        say("学習した倍率を掛けた重みを書き出しています"); (DIR / "meta.json").write_text(json.dumps({"base": json.loads((A.dir / "meta.json").read_text(encoding="utf-8"))["base"], "fresh": True, "norm": "norm.pt"}), encoding="utf-8")
+        say("学習した倍率を掛けた重みを書き出しています"); m_ = json.loads((A.dir / "meta.json").read_text(encoding="utf-8")); (DIR / "meta.json").write_text(json.dumps({"base": m_["base"], "fresh": True, "norm": "norm.pt", "plan": m_.get("plan")}), encoding="utf-8")
         save({**{nm(l, n): (G_[l][n] * torch.exp(P[l][n])).cpu() for l in range(L0, LAYERS) for n in NORM if n in P[l]}, "output_norm.weight": (on * torch.exp(P["on"]["on"])).cpu()}, DIR / "norm.pt")
         for n_ in sorted(A.take):
             l, x = int(n_.split(".")[1]), n_.split(".")[2]; q = torch.load(A.dir / n_, map_location="cpu")
